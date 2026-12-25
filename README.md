@@ -59,7 +59,7 @@ Le quota gratuit est commun à tous les projets du compte Cloudflare. Les plafon
 
 Une partie de 30 joueurs et 10 questions, mesurée par les tests, consomme environ 60 requêtes et 90 lignes écrites pour les Durable Objects, hors création, images et battements de connexion. L'offre gratuite en permet 100 000 de chaque par jour.
 
-Ces limites freinent les abus sans les rendre impossibles. Elles sont approximatives, comptées par centre de données, et une requête refusée compte quand même dans les 100 000 requêtes quotidiennes du Worker. Une attaque massive pourrait donc épuiser le quota jusqu'à minuit UTC.
+Ces limites freinent les abus sans les rendre impossibles. Elles sont approximatives, comptées par centre de données, et une requête refusée compte quand même dans les 100 000 requêtes quotidiennes du Worker. Une attaque massive pourrait donc épuiser le quota jusqu'à minuit UTC. Une règle de limitation posée sur le domaine, côté Cloudflare, bloque les rafales avant qu'elles n'atteignent le Worker.
 
 ## Développement
 
@@ -73,7 +73,7 @@ Le mot de passe local est celui de `.dev.vars`, ignoré par git. `npm test` lanc
 
 ## Déploiement
 
-GitHub Actions teste chaque pull request, et déploie `main` quand les tests passent. Le dépôt a besoin de deux secrets : `CLOUDFLARE_API_TOKEN` et `CLOUDFLARE_ACCOUNT_ID`.
+GitHub Actions teste chaque pull request, et déploie `main` quand les tests passent. Le dépôt a besoin de trois secrets : `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` et `QUIZROOM_DOMAIN`, l'adresse du site sans `https://`.
 
 Le mot de passe de l'animateur est un secret du Worker. Tant qu'il manque, personne ne peut ouvrir de salle. Pour le définir ou le changer, la commande suivante le demande sans l'afficher :
 

@@ -36,7 +36,11 @@ jobs:
     concurrency:
       group: deploy
       cancel-in-progress: false
+    env:
+      QUIZROOM_DOMAIN: ${{ secrets.QUIZROOM_DOMAIN }}
     steps:
+      # Sans domaine, le déploiement retirerait le site de son adresse.
+      - run: test -n "$QUIZROOM_DOMAIN"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false

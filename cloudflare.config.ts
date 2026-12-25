@@ -1,5 +1,8 @@
 import { bindings, defineConfig, exports } from "cf/config";
 
+// L'adresse du site reste hors du dépôt, qui est public.
+const domain = process.env.QUIZROOM_DOMAIN;
+
 export default defineConfig({
 	worker: {
 		name: "quizroom",
@@ -7,7 +10,9 @@ export default defineConfig({
 		entrypoint: "./worker/index.js",
 		// Les pages sont servies gratuitement ; seul /api/ réveille le Worker.
 		assets: { runWorkerFirst: ["/api/*"], notFoundHandling: "404-page" },
-		workersDev: true,
+		// Une adresse workers.dev contournerait la limitation posée sur le domaine.
+		workersDev: false,
+		domains: domain ? [domain] : [],
 		previewUrls: false,
 		env: {
 			ROOMS: bindings.durableObject({ worker: "quizroom", exportName: "Room" }),
