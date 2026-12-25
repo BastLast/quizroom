@@ -1,0 +1,39 @@
+{
+	"title": "Petit tour du monde",
+	"duration": 20,
+	"points": 1000,
+	"questions": [
+		{
+			"question": "Quel pays a ce drapeau ?",
+			"image": "drapeau.svg",
+			"answers": ["Le Japon", "Le Bangladesh", "Les Palaos", "La Corée du Sud"],
+			"correct": 0,
+			"explanation": "Le disque rouge représente le soleil."
+		},
+		{
+			"question": "Lesquels de ces pays touchent la France métropolitaine ?",
+			"duration": 30,
+			"answers": [
+				{ "text": "L'Espagne", "correct": true },
+				{ "text": "Le Portugal" },
+				{ "text": "La Suisse", "correct": true },
+				{ "text": "Le Luxembourg", "correct": true },
+				{ "text": "L'Autriche" }
+			]
+		},
+		{
+			"question": "Dans quel pays se trouvent ces pyramides, à Gizeh ?",
+			"image": "pyramides.svg",
+			"answers": ["Le Mexique", "L'Égypte", "Le Soudan"],
+			"correct": 1
+		},
+		{
+			"question": "Vrai ou faux : la Russie a une frontière terrestre avec la Norvège.",
+			"duration": 15,
+			"points": 500,
+			"answers": ["Vrai", "Faux"],
+			"correct": 0,
+			"explanation": "Elle mesure un peu moins de 200 km, tout au nord."
+		}
+	]
+}
