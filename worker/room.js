@@ -13,8 +13,8 @@ const imageKey = id => `image:${id}`;
  * Une salle. Elle s'endort entre deux messages : tout ce qui doit durer est enregistré,
  * et le chrono passe par une alarme, jamais par setTimeout.
  *
- * Pour économiser les écritures, une réponse reste attachée à la liaison du joueur
- * (l'attache survit au sommeil) et n'est enregistrée qu'à la fin de la question.
+ * Pour économiser les écritures, une réponse ou un avatar retouché reste attaché à la liaison
+ * du joueur (l'attache survit au sommeil) et n'est enregistré qu'à l'étape suivante.
  */
 export class Room extends DurableObject {
 	constructor(ctx, env) {
@@ -37,7 +37,7 @@ export class Room extends DurableObject {
 		this.imageChars = imageChars;
 		this.game = Game.restore(this.room.quiz.title, kv.get("questions"), state);
 		for (const socket of this.ctx.getWebSockets()) {
-			const { role, token, answer } = socket.deserializeAttachment() ?? {};
+			const { role, token, ...kept } = socket.deserializeAttachment() ?? {};
 			const player = this.game.players.get(token);
 			if (role === "host") {
 				this.hosts.add(socket);
@@ -45,13 +45,14 @@ export class Room extends DurableObject {
 			else if (role === "player" && player) {
 				this.players.set(token, socket);
 				player.online = true;
-				this.recall(token, answer);
+				this.recall(token, kept);
 			}
 		}
 	}
 
-	/** Reprend une réponse gardée avec la liaison mais pas encore enregistrée. */
-	recall(token, answer) {
+	/** Reprend la réponse et l'avatar gardés avec la liaison mais pas encore enregistrés. */
+	recall(token, { answer, avatar }) {
+		this.game.setAvatar(token, avatar);
 		const player = this.game.players.get(token);
 		if (player && answer && answer.index === this.game.index && this.game.phase === "question") {
 			player.answers[answer.index] ??= answer.value;
@@ -128,7 +129,7 @@ export class Room extends DurableObject {
 			await this.play(socket, token, message);
 		}
 		else if (message.t === "host") {
-			await this.welcomeHost(socket, message.token);
+			await this.welcomeHost(socket, message);
 		}
 		else if (message.t === "hello") {
 			await this.welcomePlayer(socket, message);
@@ -145,20 +146,20 @@ export class Room extends DurableObject {
 		return budget.left >= 0;
 	}
 
-	async welcomeHost(socket, token) {
+	async welcomeHost(socket, { token, image }) {
 		if (!isToken(token) || !await isSame(token, this.room.hostToken)) {
 			this.refuse(socket, "host");
 			return;
 		}
 		socket.serializeAttachment({ role: "host" });
 		this.hosts.add(socket);
-		this.sendImage([socket]);
 		this.send(socket, { t: "view", view: this.game.hostView() });
+		this.sendImage([socket], image);
 	}
 
-	async welcomePlayer(socket, { token, name }) {
+	async welcomePlayer(socket, { token, name, avatar, image }) {
 		const isKnown = this.game.players.has(token);
-		const { player, error } = isToken(token) ? this.game.join(token, name) : { error: "name" };
+		const { player, error } = isToken(token) ? this.game.join(token, name, avatar) : { error: "name" };
 		if (error) {
 			this.refuse(socket, error);
 			return;
@@ -174,7 +175,7 @@ export class Room extends DurableObject {
 		}
 		this.send(socket, { t: "view", view: this.game.viewFor(token) });
 		if (this.game.options.textOnPhones) {
-			this.sendImage([socket]);
+			this.sendImage([socket], image);
 		}
 		this.refreshHosts();
 	}
@@ -183,7 +184,7 @@ export class Room extends DurableObject {
 	attach(socket, player) {
 		const { index } = this.game;
 		const value = this.game.phase === "question" ? player.answers[index] : null;
-		socket.serializeAttachment({ role: "player", token: player.token, answer: value ? { index, value } : null });
+		socket.serializeAttachment({ role: "player", token: player.token, avatar: player.avatar, answer: value ? { index, value } : null });
 	}
 
 	async play(socket, token, message) {
@@ -197,6 +198,12 @@ export class Room extends DurableObject {
 			this.send(socket, { t: "view", view: game.viewFor(token) });
 			this.refreshHosts();
 			await this.schedule();
+		}
+		else if (message.t === "avatar") {
+			if (game.setAvatar(token, message.avatar)) {
+				this.attach(socket, game.players.get(token));
+				this.refreshHosts();
+			}
 		}
 		else if (message.t === "leave") {
 			if (game.phase === "lobby") {
@@ -293,16 +300,16 @@ export class Room extends DurableObject {
 		if (this.hosts.delete(socket) || !this.room) {
 			return;
 		}
-		const { token, answer } = socket.deserializeAttachment() ?? {};
-		this.recall(token, answer);
+		const { token, ...kept } = socket.deserializeAttachment() ?? {};
 		const current = this.players.get(token);
 		if (!token || (current && current !== socket)) {
 			return;
 		}
+		this.recall(token, kept);
 		this.players.delete(token);
 		this.game.disconnect(token);
-		if (this.game.phase === "question") {
-			// L'attache disparaît avec la liaison : la réponse doit être enregistrée maintenant.
+		if (["lobby", "question"].includes(this.game.phase)) {
+			// L'attache disparaît avec la liaison : ce qu'elle gardait doit être enregistré maintenant.
 			await this.save();
 		}
 		await this.afterDeparture();
@@ -415,12 +422,17 @@ export class Room extends DurableObject {
 		}
 	}
 
-	sendImage(sockets) {
+	/** `owned` : image déjà reçue avant une coupure, inutile de la renvoyer sur une mauvaise connexion. */
+	sendImage(sockets, owned = null) {
 		const { game } = this;
-		if (["lobby", "end"].includes(game.phase) || !game.images.has(game.question.image)) {
+		if (["lobby", "end"].includes(game.phase)) {
 			return;
 		}
-		const message = { t: "image", index: game.index, src: this.ctx.storage.kv.get(imageKey(game.question.image)) };
+		const id = game.question.image;
+		if (!game.images.has(id) || id === owned) {
+			return;
+		}
+		const message = { t: "image", id, src: this.ctx.storage.kv.get(imageKey(id)) };
 		sockets.forEach(socket => this.send(socket, message));
 	}
 }

@@ -48,14 +48,24 @@ Tout tourne sur Cloudflare, dans l'offre gratuite :
 
 - les pages sont des fichiers statiques, servis sans consommer le quota du Worker ;
 - [`worker/index.js`](worker/index.js) répond sous `/api/` : mot de passe, création d'une salle, connexion ;
-- [`worker/room.js`](worker/room.js) est un Durable Object par salle. Il chronomètre, corrige et compte les points. La partie continue si l'animateur recharge sa page ou s'en va, et il la reprend depuis le même navigateur ;
+- [`worker/room.js`](worker/room.js) est un Durable Object par salle. Il chronomètre, corrige et compte les points. La partie continue si l'animateur s'en va ;
 - [`js/game.js`](js/game.js) contient les règles, sans réseau ni stockage.
 
-Les scores et les pseudos sont effacés avec la salle : à sa fermeture, après une heure sans activité, ou quatre heures après son ouverture.
+Les scores et les pseudos sont effacés avec la salle : à sa fermeture, après six heures sans activité, ou vingt-quatre heures après son ouverture.
+
+## Mauvaise connexion
+
+Chaque navigateur garde un jeton secret pour sa salle. Joueur ou animateur, on peut perdre le réseau, recharger ou fermer complètement le navigateur, puis revenir sur le site : l'accueil propose de reprendre, avec le même score. L'animateur n'a pas besoin de redonner le mot de passe pour retrouver une salle ouverte.
+
+Une réponse donnée pendant une coupure part au retour du réseau, si la question est encore ouverte. Quand il ne manque que des joueurs déconnectés, la salle les attend 15 secondes, sans dépasser le chrono. La reprise demande le même navigateur, hors navigation privée.
+
+## Avatars
+
+Chacun compose sa bestiole avant d'entrer ou dans la salle d'attente. Un avatar est un code de six caractères, un par pièce ; tous les dessins sont dans [`js/avatar.js`](js/avatar.js), rien n'est envoyé par les joueurs.
 
 ## Garde-fous
 
-Le quota gratuit est commun à tous les projets du compte Cloudflare. Les plafonds sont dans [`js/limits.js`](js/limits.js) : 30 salles par jour, 60 joueurs par salle, taille des images et du quiz, débit de messages par connexion. Les limites par adresse IP (100 requêtes et 5 essais de mot de passe par minute) sont dans [`cloudflare.config.ts`](cloudflare.config.ts).
+Le quota gratuit est commun à tous les projets du compte Cloudflare. Les plafonds sont dans [`js/limits.js`](js/limits.js) : 30 salles par jour, 60 joueurs par salle, taille des images et du quiz, débit de messages par connexion. Les limites par adresse IP (300 requêtes et 5 essais de mot de passe par minute) sont dans [`cloudflare.config.ts`](cloudflare.config.ts).
 
 Une partie de 30 joueurs et 10 questions, mesurée par les tests, consomme environ 60 requêtes et 90 lignes écrites pour les Durable Objects, hors création, images et battements de connexion. L'offre gratuite en permet 100 000 de chaque par jour.
 

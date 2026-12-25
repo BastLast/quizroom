@@ -28,8 +28,9 @@ export const MAX_PLAYERS = 60;
 export const MAX_NAME_LENGTH = 20;
 // Marge pour l'hôte et les reconnexions qui se chevauchent.
 export const MAX_SOCKETS = MAX_PLAYERS + 20;
-export const ROOM_IDLE_MS = HOUR;
-export const ROOM_LIFETIME_MS = 4 * HOUR;
+// Un repas au milieu du quiz ne doit pas tuer la partie ; une salle endormie ne coûte que son stockage.
+export const ROOM_IDLE_MS = 6 * HOUR;
+export const ROOM_LIFETIME_MS = 24 * HOUR;
 // Une connexion qui ne se présente pas cède sa place quand la salle est pleine.
 export const HELLO_TIMEOUT_MS = 10 * SECOND;
 
@@ -48,3 +49,9 @@ export const REMEMBERED_SESSION_MS = 90 * 24 * HOUR;
 // Client : un battement discret détecte les liaisons mortes sans réveiller la salle.
 export const PING_MS = 30 * SECOND;
 export const SILENCE_MS = 70 * SECOND;
+// Sonde envoyée quand une réponse est attendue : sans nouvelles dans ce délai, la liaison est refaite.
+export const PROBE_MS = 4 * SECOND;
+// Une image peut occuper longtemps une mauvaise connexion : la sonde patiente tant qu'elle arrive.
+export const PROBE_IMAGE_MS = 20 * SECOND;
+export const CONNECT_MS = 10 * SECOND;
+export const AVATAR_SEND_MS = 1200;

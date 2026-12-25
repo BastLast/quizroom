@@ -22,30 +22,51 @@ function run(mode, action) {
 }
 
 const HOSTED = "quizroom-hosted";
+const SESSION = "quizroom-session";
 
-/** Salle ouverte depuis ce navigateur : son jeton permet de reprendre l'animation après un rechargement. */
-export function loadHosted() {
+/** Petites valeurs. Sans stockage (navigation privée stricte), on joue sans reprise possible. */
+export function readItem(key) {
 	try {
-		return JSON.parse(localStorage.getItem(HOSTED));
+		return localStorage.getItem(key);
 	}
 	catch {
 		return null;
 	}
 }
 
-export function saveHosted(hosted) {
+export function writeItem(key, value) {
 	try {
-		if (hosted) {
-			localStorage.setItem(HOSTED, JSON.stringify(hosted));
+		if (value === null) {
+			localStorage.removeItem(key);
 		}
 		else {
-			localStorage.removeItem(HOSTED);
+			localStorage.setItem(key, value);
 		}
 	}
 	catch {
-		// Stockage refusé : la salle marche, sans reprise possible.
+		// Stockage refusé.
 	}
 }
+
+/** Partie rejointe depuis ce téléphone : le jeton secret y retrouve le score, même après fermeture du navigateur. */
+export function loadSession() {
+	const [pin, token, state] = readItem(SESSION)?.split(":") ?? [];
+	return /^\d{6}$/.test(pin ?? "") && /^[0-9a-f]{32}$/.test(token ?? "") ? { pin, token, isKicked: state === "kicked" } : null;
+}
+
+export const saveSession = session => writeItem(SESSION, session && `${session.pin}:${session.token}${session.isKicked ? ":kicked" : ""}`);
+
+/** Salle ouverte depuis ce navigateur : son jeton permet de reprendre l'animation après un rechargement. */
+export function loadHosted() {
+	try {
+		return JSON.parse(readItem(HOSTED));
+	}
+	catch {
+		return null;
+	}
+}
+
+export const saveHosted = hosted => writeItem(HOSTED, hosted && JSON.stringify(hosted));
 
 export const loadDraft = () => run("readonly", store => store.get("draft")).catch(() => null);
 export const saveDraft = draft => run("readwrite", store => store.put(draft, "draft")).catch(() => null);

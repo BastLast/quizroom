@@ -17,8 +17,8 @@ export default defineConfig({
 		env: {
 			ROOMS: bindings.durableObject({ worker: "quizroom", exportName: "Room" }),
 			QUOTA: bindings.durableObject({ worker: "quizroom", exportName: "Quota" }),
-			// Par adresse IP et par minute. Une classe entière peut partager la même adresse.
-			API_LIMIT: bindings.rateLimit({ namespace: "81001", simple: { limit: 100, period: 60 } }),
+			// Par adresse IP et par minute. Toute une fête peut partager la même adresse.
+			API_LIMIT: bindings.rateLimit({ namespace: "81001", simple: { limit: 300, period: 60 } }),
 			LOGIN_LIMIT: bindings.rateLimit({ namespace: "81002", simple: { limit: 5, period: 60 } }),
 			ROOM_PASSWORD: bindings.secret()
 		},

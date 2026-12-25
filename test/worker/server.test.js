@@ -144,7 +144,7 @@ test("limite les essais de mot de passe par adresse, sans bloquer les autres", a
 });
 
 test("limite les requêtes par adresse", async () => {
-	const statuses = await Promise.all(Array.from({ length: 120 }, () => call("/api/session").then(response => response.status)));
+	const statuses = await Promise.all(Array.from({ length: 320 }, () => call("/api/session").then(response => response.status)));
 	expect(statuses).toContain(429);
 });
 
@@ -255,6 +255,39 @@ test("une réponse donnée juste avant une coupure compte, et le joueur retrouve
 	await back.until(peer => peer.refusal === "replaced");
 	bob.send({ t: "answer", index: 0, choices: [1] });
 	await second.until(peer => peer.view?.phase === "reveal" && peer.view.ok);
+});
+
+test("l'avatar retouché survit au sommeil puis au départ du joueur, sans écriture à chaque clic", async () => {
+	const { pin, host, players: [ana], stub } = await startGame(1);
+	const before = await runInDurableObject(stub, (_, state) => state.storage.kv.get("state").players[0].avatar);
+	const [first, second] = ["111111", "222222", "333333"].filter(code => code !== before);
+	ana.send({ t: "avatar", avatar: "<svg onload=alert(1)>" });
+	ana.send({ t: "avatar", avatar: first });
+	await host.until(peer => peer.view.players[0].avatar === first);
+	await runInDurableObject(stub, (_, state) => expect(state.storage.kv.get("state").players[0].avatar).toBe(before));
+	await evictDurableObject(stub);
+	ana.send({ t: "avatar", avatar: second });
+	await host.until(peer => peer.view.players[0].avatar === second);
+	ana.socket.close(1000);
+	await host.until(peer => !peer.view.players[0].online);
+	await evictDurableObject(stub);
+	const back = await join(pin, 1);
+	await back.until(peer => peer.view?.avatar === second);
+});
+
+test("une image déjà reçue n'est pas renvoyée à la reconnexion", async () => {
+	const game = await startGame(1);
+	await openQuestion(game);
+	const [ana] = game.players;
+	expect(ana.view.image).toBe("img0");
+	const count = peer => peer.received.filter(message => message.t === "image").length;
+	const back = await connect(game.pin, { t: "hello", token: token(1), name: "J1", image: "img0" });
+	const empty = await connect(game.pin, { t: "host", token: game.token });
+	await empty.until(peer => count(peer) === 1);
+	back.send("ping");
+	await back.until(peer => peer.received.includes("pong"));
+	expect(back.view.phase).toBe("question");
+	expect(count(back)).toBe(0);
 });
 
 test("exclusion, verrouillage et salle pleine", async () => {

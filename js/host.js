@@ -6,7 +6,7 @@ import { MAX_IMAGE_CHARS } from "./limits.js";
 import { Link } from "./net.js";
 import { serializeQuiz } from "./quiz.js";
 import { loadDraft, loadHosted, saveHosted } from "./store.js";
-import { badge, countdown, download, formatNumber, h, keepAwake, ordinal, plural, shape, toast } from "./ui.js";
+import { avatar, badge, countdown, download, formatNumber, h, keepAwake, ordinal, plural, shape, toast } from "./ui.js";
 import { qrcode } from "../vendor/qrcode.mjs";
 
 const ENDINGS = {
@@ -49,7 +49,7 @@ export function openHost(root) {
 	let link = null;
 	let pin = null;
 	let view = null;
-	let image = { index: -1, src: null };
+	let image = { id: null, src: null };
 	let closed = false;
 	let releaseScreen = null;
 	let stopTimer = null;
@@ -59,16 +59,22 @@ export function openHost(root) {
 	// Parties de l'écran mises à jour à chaque réponse, sans tout redessiner.
 	let refreshLive = () => {};
 
-	const wait = text => root.replaceChildren(h("div", { class: "stage player-center", role: "status" }, h("div", { class: "spinner" }), h("p", {}, text)));
+	const wait = (text, ...more) => root.replaceChildren(h("div", { class: "stage player-center", role: "status" }, h("div", { class: "spinner" }), h("p", { class: "connecting" }, text), more));
 
 	// --- Accès du propriétaire
 
-	async function enter() {
+	/** Le jeton gardé ici suffit pour reprendre une salle ; le mot de passe ne sert qu'à en préparer une autre. */
+	async function enter(notice, isError) {
+		const hosted = loadHosted();
+		if (hosted) {
+			connect(hosted);
+			return;
+		}
 		wait("Chargement…");
 		try {
 			const isOpen = await hasSession();
 			if (!closed) {
-				await (isOpen ? resume() : askPassword());
+				await (isOpen ? prepare(notice, isError) : askPassword(notice));
 			}
 		}
 		catch (error) {
@@ -92,7 +98,7 @@ export function openHost(root) {
 				try {
 					await login(password.value, remember.checked);
 					if (!closed) {
-						await resume();
+						await prepare();
 					}
 				}
 				catch (failure) {
@@ -110,17 +116,6 @@ export function openHost(root) {
 			submit,
 			h("a", { href: "#/" }, "Rejoindre une partie"))));
 		password.focus();
-	}
-
-	/** Reprend la salle ouverte depuis ce navigateur, sinon montre l'éditeur. */
-	async function resume() {
-		const hosted = loadHosted();
-		if (hosted) {
-			connect(hosted);
-		}
-		else {
-			await prepare();
-		}
 	}
 
 	async function prepare(message, isError = true) {
@@ -178,20 +173,17 @@ export function openHost(root) {
 		pin = hosted.pin;
 		view = null;
 		unavailable = new Set();
-		wait("Connexion à la salle…");
+		wait("Connexion à la salle…", h("a", { class: "button quiet", href: "#/" }, "Retour à l'accueil"));
 		releaseScreen ??= keepAwake();
-		link = new Link(pin, { hello: { t: "host", token: hosted.token }, onMessage: receive, onStatus: showStatus });
+		link = new Link(pin, { hello: () => ({ t: "host", token: hosted.token, image: image.id }), isKnown: true, onMessage: receive, onStatus: showStatus });
 	}
 
-	function showStatus(status) {
-		if (status === "unreachable") {
-			root.replaceChildren(h("div", { class: "stage player-center" },
-				h("h1", {}, "Salle injoignable"),
-				h("p", {}, "La partie continue sur le serveur. Vérifie ta connexion, puis reprends."),
-				h("button", { class: "button primary big", onclick: enter }, "Reprendre")));
-			return;
+	function showStatus() {
+		const connecting = root.querySelector(".connecting");
+		if (connecting) {
+			connecting.textContent = "La connexion est difficile, je réessaie… La partie est gardée sur le serveur.";
 		}
-		if (view && !root.querySelector(".reconnecting")) {
+		else if (view && !root.querySelector(".reconnecting")) {
 			root.firstElementChild.prepend(h("div", { class: "reconnecting", role: "status" }, "Connexion perdue, je réessaie…"));
 		}
 	}
@@ -227,15 +219,17 @@ export function openHost(root) {
 		releaseScreen = null;
 		refreshLive = () => {};
 		link = null;
-		if (reason === "busy" || reason === "full") {
-			showStatus("unreachable");
+		const notice = ENDINGS[reason] ?? "La salle a coupé la liaison.";
+		// Coupée pour abus, la salle existe encore : on garde de quoi la reprendre.
+		if (reason === "abuse") {
+			root.replaceChildren(h("div", { class: "stage player-center" },
+				h("h1", {}, "Liaison coupée"),
+				h("p", {}, notice),
+				h("button", { class: "button primary big", onclick: () => enter() }, "Reprendre")));
 			return;
 		}
-		// Coupée pour abus, la salle existe encore : on garde de quoi la reprendre.
-		if (reason !== "abuse") {
-			saveHosted(null);
-		}
-		prepare(ENDINGS[reason] ?? "La salle a coupé la liaison.", reason !== "closed");
+		saveHosted(null);
+		enter(notice, reason !== "closed");
 	}
 
 	/** Envoie au serveur les images qu'il attend, depuis le brouillon de ce navigateur. */
@@ -258,7 +252,32 @@ export function openHost(root) {
 		refreshLive();
 	}
 
-	const send = message => link?.send(message) || toast("Pas encore reconnecté, réessaie dans un instant.", true);
+	function send(message) {
+		if (link?.send(message)) {
+			link.probe();
+		}
+		else {
+			toast("Pas encore reconnecté, réessaie dans un instant.", true);
+		}
+	}
+
+	/** Chrono de l'étape ; vérifie la liaison si la suite tarde. */
+	function startTimer(options) {
+		let lateTimer = null;
+		const stopCountdown = countdown({
+			remaining: view.remaining,
+			duration: view.duration,
+			...options,
+			onEnd: () => {
+				lateTimer = setTimeout(() => link?.probe(), 1500);
+			}
+		});
+		stopTimer = () => {
+			stopCountdown();
+			clearTimeout(lateTimer);
+		};
+	}
+
 	const next = () => send({ t: "next", phase: view.phase, index: view.index });
 
 	function kick(player) {
@@ -320,7 +339,19 @@ export function openHost(root) {
 	function renderLobby() {
 		const link = `${location.origin}${location.pathname}#/join/${pin}`;
 		const count = h("h2", {});
-		const players = h("ul", { class: "chips" });
+		const players = h("ul", { class: "crowd" });
+		// Seuls les joueurs qui changent sont redessinés : leur avatar saute sur place.
+		const cards = new Map();
+		const cardOf = player => {
+			const state = `${player.name} ${player.avatar} ${player.online}`;
+			if (cards.get(player.id)?.state !== state) {
+				cards.set(player.id, { state, element: h("li", { class: `guest ${player.online ? "" : "offline"}` },
+					avatar(player.avatar),
+					h("span", { class: "guest-name" }, player.name),
+					h("button", { class: "icon-button", "aria-label": `Retirer ${player.name}`, title: "Retirer", onclick: () => kick(player) }, "✕")) });
+			}
+			return cards.get(player.id).element;
+		};
 		const start = h("button", { class: "button primary big", "data-next": true, onclick: next }, "Commencer");
 		refreshLive = () => {
 			const all = view.players;
@@ -328,9 +359,11 @@ export function openHost(root) {
 			count.textContent = all.length === 0 ? "En attente des joueurs…" : plural(all.length, "joueur");
 			start.disabled = pending > 0 || !all.some(player => player.online);
 			start.textContent = pending > 0 ? `Envoi des images (${pending})…` : "Commencer";
-			players.replaceChildren(...all.map(player => h("li", { class: `chip ${player.online ? "" : "offline"}` },
-				player.name,
-				h("button", { class: "icon-button", "aria-label": `Retirer ${player.name}`, title: "Retirer", onclick: () => kick(player) }, "✕"))));
+			players.classList.toggle("dense", all.length > 12);
+			const elements = all.map(cardOf);
+			// Remettre en place un élément relancerait son animation : on ne touche que ce qui diffère.
+			[...players.children].filter(child => !elements.includes(child)).forEach(child => child.remove());
+			elements.forEach((element, index) => players.children[index] !== element && players.insertBefore(element, players.children[index] ?? null));
 		};
 		return h("div", { class: "lobby" },
 			h("section", { class: "door" },
@@ -350,20 +383,20 @@ export function openHost(root) {
 			h("section", { class: "waiting" },
 				count,
 				players,
-				h("p", { class: "muted" }, "La partie vit sur le serveur : tu peux recharger cette page sans la perdre."),
+				h("p", { class: "muted" }, "La partie vit sur le serveur : tu peux même fermer ton navigateur, puis revenir ici sans la perdre."),
 				start));
 	}
 
-	const picture = () => (image.index === view.index ? h("img", { src: image.src, alt: "" }) : "");
+	const picture = () => (image.id === view.question.image ? h("img", { src: image.src, alt: "" }) : "");
 
 	const statement = () => [
 		view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null,
-		view.question.hasImage ? h("div", { class: "host-image" }, picture()) : null
+		view.question.image ? h("div", { class: "host-image" }, picture()) : null
 	];
 
 	function renderReady() {
 		const number = h("span", { class: "ready-number" });
-		stopTimer = countdown({ remaining: view.remaining, duration: view.duration, number });
+		startTimer({ number });
 		return h("div", { class: "host-ready" }, view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null, number,
 			h("p", {}, view.question.multiple ? "Plusieurs réponses possibles" : "Une seule bonne réponse"));
 	}
@@ -384,6 +417,7 @@ export function openHost(root) {
 						? h("span", { class: "answered" }, "a répondu")
 						: h("span", { class: "live-choices" }, player.choices.map(badge));
 				return h("li", { class: `${player.online ? "" : "offline"} ${showResult && hasAnswered ? (player.ok ? "ok" : "ko") : ""}` },
+					avatar(player.avatar),
 					h("span", { class: "live-name" }, player.name),
 					state,
 					showResult ? h("strong", {}, `+${formatNumber(player.gained)}`) : null,
@@ -420,12 +454,7 @@ export function openHost(root) {
 			refreshList();
 			refreshGrid();
 		};
-		stopTimer = countdown({
-			remaining: view.remaining,
-			duration: view.duration,
-			number,
-			bar
-		});
+		startTimer({ number, bar });
 		return h("div", { class: "host-play" },
 			h("section", { class: "board" },
 				h("div", { class: "timer" }, h("div", { class: "timer-track" }, bar), number),
@@ -455,6 +484,7 @@ export function openHost(root) {
 	function rankingTable(limit = Infinity) {
 		return h("ol", { class: "ranking" }, ranking().slice(0, limit).map(player => h("li", { class: player.online ? "" : "offline" },
 				h("span", { class: "rank" }, String(player.rank)),
+				avatar(player.avatar),
 				h("span", { class: "live-name" }, player.name),
 				view.phase === "scores" && player.gained > 0 ? h("span", { class: "gained" }, `+${formatNumber(player.gained)}`) : null,
 				h("strong", {}, formatNumber(player.score)))));
@@ -473,6 +503,7 @@ export function openHost(root) {
 		const podium = ranking().slice(0, 3);
 		// Sur l'estrade : deuxième à gauche, premier au centre, troisième à droite.
 		const steps = [podium[1], podium[0], podium[2]].filter(Boolean).map(player => h("li", { class: `step step-${player.rank}` },
+			avatar(player.avatar),
 			h("strong", { class: "step-name" }, player.name),
 			h("span", {}, plural(player.score, "point")),
 			h("div", { class: "step-block" }, ordinal(player.rank))));

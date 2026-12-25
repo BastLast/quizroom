@@ -1,10 +1,12 @@
 // Écran du joueur : affiche la vue envoyée par l'hôte et lui renvoie les réponses.
 
+import { avatarEditor, loadAvatar } from "./avatar-editor.js";
 import { cleanName } from "./game.js";
-import { MAX_NAME_LENGTH } from "./limits.js";
+import { AVATAR_SEND_MS, MAX_NAME_LENGTH, PROBE_IMAGE_MS, PROBE_MS } from "./limits.js";
 import { Link } from "./net.js";
 import { isDirectImage } from "./quiz.js";
-import { countdown, formatNumber, h, keepAwake, ordinal, plural, shape, toast } from "./ui.js";
+import { loadSession, readItem, saveSession, writeItem } from "./store.js";
+import { avatar, countdown, formatNumber, h, keepAwake, ordinal, plural, shape } from "./ui.js";
 
 const REFUSALS = {
 	kicked: "L'animateur t'a retiré de la salle.",
@@ -14,35 +16,23 @@ const REFUSALS = {
 	replaced: "Tu as rejoint cette salle depuis un autre onglet.",
 	closed: "L'animateur a fermé la salle.",
 	"unknown-room": "Aucune salle ouverte avec ce code. Vérifie-le auprès de l'animateur.",
+	gone: "Cette partie est terminée, la salle n'existe plus.",
 	expired: "La salle est fermée : plus personne n'y jouait.",
-	busy: "Trop de connexions depuis ton réseau. Réessaie dans une minute.",
 	abuse: "Trop de messages envoyés, la salle a coupé la liaison.",
 	unreachable: "Connexion impossible. Vérifie ton réseau et réessaie."
 };
-const FINAL = new Set(["kicked", "closed", "expired", "replaced", "abuse"]);
-
-const read = key => {
-	try {
-		return localStorage.getItem(key);
-	}
-	catch {
-		return null;
-	}
-};
-const write = (key, value) => {
-	try {
-		localStorage.setItem(key, value);
-	}
-	catch {
-		// Navigation privée stricte : on joue sans reprise après rechargement.
-	}
-};
+const FINAL = new Set(["kicked", "closed", "expired", "gone", "replaced", "abuse"]);
+// Il n'y a plus rien à reprendre après ces refus.
+const FORGET = new Set(["closed", "expired", "gone"]);
+const NAME = "quizroom-name";
+// Une étape qui n'arrive pas après la fin du chrono trahit une liaison morte.
+const LATE_MS = 1500;
 
 /** Un jeton secret par salle, pour retrouver son score après une coupure. */
 function tokenFor(pin) {
-	const saved = read("quizroom-session")?.split(":");
-	if (saved?.[0] === pin) {
-		return { token: saved[1], known: true };
+	const saved = loadSession();
+	if (saved?.pin === pin) {
+		return { token: saved.token, known: true };
 	}
 	const token = [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, "0")).join("");
 	return { token, known: false };
@@ -52,8 +42,11 @@ export function openPlayer(root, pin) {
 	const { token, known } = tokenFor(pin);
 	let link = null;
 	let view = null;
-	let image = { index: -1, src: null };
+	let image = { id: null, src: null };
+	// Réponse donnée mais pas encore confirmée par la salle : elle repart après une coupure.
+	let pending = null;
 	let stopTimer = null;
+	let avatarTimer = null;
 	const releaseScreen = keepAwake();
 
 	const show = (...content) => {
@@ -63,20 +56,52 @@ export function openPlayer(root, pin) {
 	};
 
 	function stop() {
+		clearTimeout(avatarTimer);
 		link?.close();
 		link = null;
 	}
 
+	const probe = () => link?.probe(view?.image && image.id !== view.image ? PROBE_IMAGE_MS : PROBE_MS);
+
+	/** Chrono de l'étape ; vérifie la liaison si la suite tarde. */
+	function startTimer(options) {
+		let lateTimer = null;
+		const stopCountdown = countdown({
+			remaining: view.remaining,
+			duration: view.duration,
+			...options,
+			onEnd: () => {
+				options.onEnd?.();
+				lateTimer = setTimeout(probe, LATE_MS);
+			}
+		});
+		stopTimer = () => {
+			stopCountdown();
+			clearTimeout(lateTimer);
+		};
+	}
+
+	/** Pendant l'attente, l'animateur voit l'avatar changer, sans un message par clic. */
+	function sendAvatar() {
+		root.querySelector(".player-bar .avatar")?.replaceWith(avatar(loadAvatar()));
+		avatarTimer ??= setTimeout(() => {
+			avatarTimer = null;
+			if (view?.phase === "lobby") {
+				link?.send({ t: "avatar", avatar: loadAvatar() });
+			}
+		}, AVATAR_SEND_MS);
+	}
+
 	function askName(problem = "") {
 		stop();
-		const name = h("input", { id: "name", value: read("quizroom-name") ?? "", maxlength: MAX_NAME_LENGTH, autocomplete: "nickname", required: true });
+		const name = h("input", { id: "name", value: readItem(NAME) ?? "", maxlength: MAX_NAME_LENGTH, autocomplete: "nickname", required: true });
 		show(h("form", {
 			class: "player-center join-form",
 			onsubmit: event => {
 				event.preventDefault();
 				const cleaned = cleanName(name.value);
 				if (cleaned) {
-					write("quizroom-name", cleaned);
+					writeItem(NAME, cleaned);
 					connect(cleaned);
 				}
 			}
@@ -85,9 +110,13 @@ export function openPlayer(root, pin) {
 			h("label", { for: "name" }, "Ton pseudo"),
 			name,
 			h("p", { class: "form-error", role: "alert" }, problem),
-			h("button", { class: "button primary big" }, "Entrer"),
+			avatarEditor(),
+			h("div", { class: "join-actions" },
+				h("button", { class: "button primary big" }, "Entrer")),
 			h("a", { href: "#/" }, "Changer de salle")));
-		name.focus();
+		if (!name.value) {
+			name.focus();
+		}
 	}
 
 	function showStopped(reason) {
@@ -98,7 +127,15 @@ export function openPlayer(root, pin) {
 			h("a", { class: "button primary", href: "#/" }, "Retour à l'accueil")));
 	}
 
-	function refuse(reason) {
+	function refuse(refusal) {
+		const reason = refusal === "unknown-room" && (known || view) ? "gone" : refusal;
+		if (FORGET.has(reason)) {
+			saveSession(null);
+		}
+		else if (reason === "kicked") {
+			// Le jeton reste : recharger la page ne suffit pas pour revenir.
+			saveSession({ pin, token, isKicked: true });
+		}
 		if (FINAL.has(reason)) {
 			showStopped(reason);
 		}
@@ -108,28 +145,41 @@ export function openPlayer(root, pin) {
 	}
 
 	function connect(name) {
-		show(h("div", { class: "player-center", role: "status" }, h("div", { class: "spinner" }), h("p", {}, "Connexion à la salle…")));
+		show(h("div", { class: "player-center", role: "status" }, h("div", { class: "spinner" }), h("p", { class: "connecting" }, "Connexion à la salle…"),
+			h("a", { class: "button quiet", href: "#/" }, "Quitter")));
 		link = new Link(pin, {
-			hello: { t: "hello", token, name },
+			hello: () => ({ t: "hello", token, name, avatar: loadAvatar(), image: image.id }),
+			isKnown: known,
 			onMessage: receive,
-			onStatus: status => (status === "reconnecting" ? showReconnecting() : refuse(status))
+			onStatus: status => (status === "unreachable" ? refuse(status) : showReconnecting(status === "busy"))
 		});
 	}
 
-	function showReconnecting() {
-		if (view && !root.querySelector(".reconnecting")) {
-			root.firstElementChild.prepend(h("div", { class: "reconnecting", role: "status" }, "Connexion perdue, je réessaie…"));
+	function showReconnecting(isBusy) {
+		const connecting = root.querySelector(".connecting");
+		if (connecting) {
+			connecting.textContent = isBusy ? "Beaucoup de monde arrive en même temps, ton tour vient…" : "La connexion est difficile, je réessaie…";
+		}
+		else if (view && !root.querySelector(".reconnecting")) {
+			root.firstElementChild.prepend(h("div", { class: "reconnecting", role: "status" }, "Connexion perdue, je réessaie… Ton score est gardé."));
 		}
 	}
 
 	function receive(message) {
 		if (message?.t === "view") {
 			view = message.view;
-			write("quizroom-session", `${pin}:${token}`);
+			saveSession({ pin, token });
+			const isWaiting = view.phase === "question" && view.choices === null && pending?.index === view.index;
+			if (!isWaiting) {
+				pending = null;
+			}
 			render();
+			if (isWaiting) {
+				sendAnswer();
+			}
 		}
 		else if (message?.t === "image" && isDirectImage(message.src)) {
-			image = { index: message.index, src: message.src };
+			image = { id: message.id, src: message.src };
 			root.querySelector(".player-image")?.replaceChildren(picture());
 		}
 		else if (message?.t === "refused") {
@@ -137,16 +187,17 @@ export function openPlayer(root, pin) {
 		}
 	}
 
-	const picture = () => (image.index === view.index && image.src ? h("img", { src: image.src, alt: "" }) : "");
+	const picture = () => (image.id === view.image ? h("img", { src: image.src, alt: "" }) : "");
 
 	const header = () => h("header", { class: "player-bar" },
+		avatar(view.avatar),
 		h("strong", {}, view.name),
 		view.index >= 0 && view.phase !== "end" ? h("span", {}, `${view.index + 1} / ${view.total}`) : null,
 		h("span", { class: "score" }, `${formatNumber(view.score)} pts`));
 
 	const statement = () => [
 		view.text ? h("h1", { class: "player-question" }, view.text) : null,
-		view.hasImage ? h("div", { class: "player-image" }, picture()) : null
+		view.image ? h("div", { class: "player-image" }, picture()) : null
 	];
 
 	function render() {
@@ -154,13 +205,18 @@ export function openPlayer(root, pin) {
 			show(header(), h("div", { class: "player-center" },
 				h("h1", {}, "Tu es dans la salle !"),
 				h("p", {}, `${view.title}. La partie commence dès que l'animateur la lance.`),
-				h("p", { class: "muted" }, "Garde cette page ouverte."),
+				avatarEditor({ onChange: sendAvatar }),
+				h("p", { class: "muted" }, "Si ta connexion coupe, reviens sur le site : ta place est gardée."),
 				h("button", { class: "button quiet", onclick: leave }, "Quitter la salle")));
+			// Une retouche perdue dans une coupure ou au lancement de la partie précédente repart ici.
+			if (view.avatar !== loadAvatar()) {
+				sendAvatar();
+			}
 		}
 		else if (view.phase === "ready") {
 			const number = h("span", { class: "ready-number" });
 			show(header(), h("div", { class: "player-center" }, statement(), number, view.text ? null : h("p", {}, "Regarde l'écran, la question arrive.")));
-			stopTimer = countdown({ remaining: view.remaining, duration: view.duration, number });
+			startTimer({ number });
 		}
 		else if (view.phase === "question") {
 			renderQuestion();
@@ -168,6 +224,7 @@ export function openPlayer(root, pin) {
 		else if (view.phase === "end") {
 			show(header(), h("div", { class: "player-center" },
 				h("p", {}, "Partie terminée"),
+				h("div", { class: "avatar-final" }, avatar(view.avatar)),
 				h("p", { class: `final-rank rank-${view.rank}` }, ordinal(view.rank)),
 				h("p", {}, `sur ${plural(view.playerCount, "joueur")}, avec ${plural(view.score, "point")}`),
 				h("button", { class: "button quiet", onclick: leave }, "Quitter la salle")));
@@ -180,9 +237,9 @@ export function openPlayer(root, pin) {
 	function renderQuestion() {
 		const number = h("strong", { class: "timer-number" });
 		const bar = h("div", { class: "timer-fill" });
-		const picked = new Set(view.choices ?? []);
-		const done = view.choices !== null;
-		const status = h("p", { class: "player-status", role: "status" }, done ? "Réponse envoyée. Attends les autres." : view.multiple ? "Plusieurs réponses possibles." : "Choisis une réponse.");
+		const picked = new Set(view.choices ?? pending?.choices ?? []);
+		const done = view.choices !== null || pending !== null;
+		const status = h("p", { class: "player-status", role: "status" }, view.choices ? "Réponse envoyée. Attends les autres." : pending ? "Envoi…" : view.multiple ? "Plusieurs réponses possibles." : "Choisis une réponse.");
 		const buttons = view.answers.map((text, index) => h("button", {
 			class: `answer answer-${index} ${text ? "" : "only-shape"}`, "aria-pressed": String(picked.has(index)), disabled: done, onclick: () => pick(index)
 		}, shape(index), text ? h("span", {}, text) : null));
@@ -205,12 +262,9 @@ export function openPlayer(root, pin) {
 		}
 
 		function send() {
-			if (!link?.send({ t: "answer", index: view.index, choices: [...picked] })) {
-				toast("Pas encore reconnecté, réessaie dans un instant.", true);
-				return;
-			}
+			pending = { index: view.index, choices: [...picked] };
 			[...buttons, validate].forEach(button => button && (button.disabled = true));
-			status.textContent = "Envoi…";
+			status.textContent = sendAnswer() ? "Envoi…" : "Réponse gardée, elle part dès le retour de la connexion.";
 		}
 
 		show(header(),
@@ -219,9 +273,7 @@ export function openPlayer(root, pin) {
 			status,
 			h("div", { class: "player-answers" }, buttons),
 			validate);
-		stopTimer = countdown({
-			remaining: view.remaining,
-			duration: view.duration,
+		startTimer({
 			number,
 			bar,
 			onEnd: () => {
@@ -229,6 +281,13 @@ export function openPlayer(root, pin) {
 				status.textContent = "Temps écoulé.";
 			}
 		});
+	}
+
+	/** Envoie la réponse en attente. La salle ignore un doublon. */
+	function sendAnswer() {
+		const isSent = Boolean(link?.send({ t: "answer", ...pending }));
+		probe();
+		return isSent;
 	}
 
 	function renderResult() {
@@ -247,6 +306,10 @@ export function openPlayer(root, pin) {
 
 	function leave() {
 		link?.send({ t: "leave" });
+		// En pleine partie, on peut changer d'avis ; avant ou après, il n'y a rien à reprendre.
+		if (["lobby", "end"].includes(view.phase)) {
+			saveSession(null);
+		}
 		// Laisse le message partir avant de couper la liaison.
 		const leaving = link;
 		link = null;
@@ -254,8 +317,8 @@ export function openPlayer(root, pin) {
 		location.hash = "#/";
 	}
 
-	if (known && read("quizroom-name")) {
-		connect(read("quizroom-name"));
+	if (known) {
+		connect(readItem(NAME) ?? "Joueur");
 	}
 	else {
 		askName();

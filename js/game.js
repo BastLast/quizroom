@@ -1,11 +1,12 @@
 // Règles de la partie, sans réseau ni stockage. Le serveur est la seule autorité : il chronomètre, corrige et compte les points.
 
+import { cleanAvatar, randomAvatar } from "./avatar.js";
 import { MAX_NAME_LENGTH, MAX_PLAYERS } from "./limits.js";
 import { shuffled } from "./quiz.js";
 
 export const READY_MS = 4000;
 // Un joueur coupé a ce délai pour revenir avant que la question se ferme sans lui.
-export const RETURN_MS = 10000;
+export const RETURN_MS = 15000;
 
 const AUTO_REVEAL_MS = 8000;
 const AUTO_SCORES_MS = 6000;
@@ -67,13 +68,14 @@ export class Game {
 	}
 
 	/** Le jeton, gardé par le téléphone, permet de reprendre son score après une coupure. */
-	join(token, rawName) {
+	join(token, rawName, avatar) {
 		if (this.banned.has(token)) {
 			return { error: "kicked" };
 		}
 		const known = this.players.get(token);
 		if (known) {
 			known.online = true;
+			this.setAvatar(token, avatar);
 			return { player: known };
 		}
 		const name = cleanName(rawName);
@@ -86,9 +88,20 @@ export class Game {
 		if (this.players.size >= MAX_PLAYERS) {
 			return { error: "full" };
 		}
-		const player = { id: this.nextId++, token, name: this.uniqueName(name), score: 0, streak: 0, online: true, lostAt: 0, answers: [] };
+		const player = { id: this.nextId++, token, name: this.uniqueName(name), avatar: cleanAvatar(avatar) ?? randomAvatar(), score: 0, streak: 0, online: true, lostAt: 0, answers: [] };
 		this.players.set(token, player);
 		return { player };
+	}
+
+	/** Change l'avatar, seulement avant le début de la partie. */
+	setAvatar(token, code) {
+		const player = this.players.get(token);
+		const avatar = cleanAvatar(code);
+		if (this.phase !== "lobby" || !player || !avatar || player.avatar === avatar) {
+			return false;
+		}
+		player.avatar = avatar;
+		return true;
 	}
 
 	uniqueName(name) {
@@ -245,8 +258,8 @@ export class Game {
 		next.banned = this.banned;
 		next.images = this.images;
 		next.nextId = this.nextId;
-		for (const { id, token, name, online } of this.players.values()) {
-			next.players.set(token, { id, token, name, score: 0, streak: 0, online, lostAt: 0, answers: [] });
+		for (const { id, token, name, avatar, online } of this.players.values()) {
+			next.players.set(token, { id, token, name, avatar, score: 0, streak: 0, online, lostAt: 0, answers: [] });
 		}
 		return next;
 	}
@@ -288,6 +301,7 @@ export class Game {
 			phase: this.phase,
 			title: this.title,
 			name: player.name,
+			avatar: player.avatar,
 			score: player.score,
 			rank: ranking[place].rank,
 			playerCount: ranking.length,
@@ -300,7 +314,7 @@ export class Game {
 		const { question } = this;
 		const showText = this.options.textOnPhones;
 		view.text = showText ? question.text : "";
-		view.hasImage = showText && this.images.has(question.image);
+		view.image = showText && this.images.has(question.image) ? question.image : null;
 		view.remaining = Math.max(0, this.deadline - this.now());
 		if (this.phase === "ready") {
 			view.duration = READY_MS;
@@ -340,6 +354,7 @@ export class Game {
 				return {
 					id: player.id,
 					name: player.name,
+					avatar: player.avatar,
 					online: player.online,
 					score: player.score,
 					rank: ranks.get(player),
@@ -356,7 +371,7 @@ export class Game {
 			view.question = {
 				text: question.text,
 				multiple: question.multiple,
-				hasImage: this.images.has(question.image),
+				image: this.images.has(question.image) ? question.image : null,
 				explanation: isOver ? question.explanation : "",
 				answers: question.answers.map(answer => ({ text: answer.text, correct: isOver && answer.correct }))
 			};

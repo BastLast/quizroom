@@ -3,13 +3,15 @@
 import { h } from "./ui.js";
 import { openHost } from "./host.js";
 import { openPlayer } from "./player.js";
-import { loadHosted } from "./store.js";
+import { loadHosted, loadSession } from "./store.js";
 
 const app = document.querySelector("#app");
 let screen = null;
 let currentHash = null;
 
 function openHome(root) {
+	const saved = loadSession();
+	const session = saved?.isKicked ? null : saved;
 	const pin = h("input", {
 		id: "pin", class: "pin-input", inputmode: "numeric", autocomplete: "off", placeholder: "000 000", maxlength: 9, required: true, "aria-describedby": "pin-error"
 	});
@@ -29,11 +31,12 @@ function openHome(root) {
 			h("img", { src: "icon.svg", alt: "", width: 72, height: 72 }),
 			h("h1", {}, "Quizroom"),
 			h("p", {}, "Le quiz en direct, chacun sur son téléphone.")),
+		session ? h("a", { class: "button primary big", href: `#/join/${session.pin}` }, "Reprendre la partie") : null,
 		h("form", { class: "home-join", onsubmit: submit },
 			h("label", { for: "pin" }, "Code de la salle"),
 			pin,
 			error,
-			h("button", { class: "button primary big" }, "Rejoindre")),
+			h("button", { class: `button big ${session ? "" : "primary"}` }, "Rejoindre")),
 		h("p", { class: "home-host" }, "Tu animes ? ", h("a", { href: "#/host" }, loadHosted() ? "Reprendre ta salle" : "Créer une salle"))));
 	return {};
 }

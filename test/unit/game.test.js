@@ -98,7 +98,7 @@ test("un joueur déconnecté ne bloque pas la question", () => {
 	assert.equal(game.everyoneAnswered, false);
 	game.disconnect("B");
 	assert.equal(game.everyoneAnswered, false, "il a le temps de revenir");
-	clock += 10_000;
+	clock += 15_000;
 	assert.equal(game.everyoneAnswered, true);
 	game.join("B");
 	assert.equal(game.everyoneAnswered, false);
@@ -135,7 +135,7 @@ test("sans texte sur les téléphones, rien ne fuite", () => {
 	ask();
 	const view = game.viewFor("A");
 	assert.equal(view.text, "");
-	assert.equal(view.hasImage, false);
+	assert.equal(view.image, null);
 	assert.deepEqual(view.answers, ["", "", ""]);
 });
 
@@ -193,7 +193,7 @@ test("prochaine étape automatique : chrono, attente d'un joueur coupé, enchaî
 	assert.equal(game.nextEventAt(), end, "Ana n'a pas encore répondu");
 	game.deadline += 60_000;
 	game.submit("A", [1]);
-	assert.equal(game.nextEventAt(), clock + 10_000, "Bob a dix secondes pour revenir");
+	assert.equal(game.nextEventAt(), clock + 15_000, "Bob a quinze secondes pour revenir");
 	game.advance();
 	assert.equal(game.phase, "reveal");
 	assert.equal(game.nextEventAt(), null);

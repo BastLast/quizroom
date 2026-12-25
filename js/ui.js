@@ -1,5 +1,7 @@
 // Petits outils d'affichage. Tout texte passe par des nœuds texte : un pseudo ne peut pas injecter de HTML.
 
+import { avatarMarkup, describeAvatar } from "./avatar.js";
+
 export function h(tag, props = {}, ...children) {
 	const element = document.createElement(tag);
 	for (const [key, value] of Object.entries(props ?? {})) {
@@ -41,6 +43,22 @@ export function shape(index) {
 	const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
 	path.setAttribute("d", SHAPES[index][1]);
 	svg.append(path);
+	return svg;
+}
+
+/** Le dessin vient de nos propres pièces ; `code` ne fait que les choisir. Décoratif sauf si `isDescribed`. */
+export function avatar(code, isDescribed = false) {
+	const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+	svg.setAttribute("viewBox", "0 0 120 120");
+	svg.setAttribute("class", "avatar");
+	if (isDescribed) {
+		svg.setAttribute("role", "img");
+		svg.setAttribute("aria-label", `Ton avatar, ${describeAvatar(code)}`);
+	}
+	else {
+		svg.setAttribute("aria-hidden", "true");
+	}
+	svg.innerHTML = avatarMarkup(code);
 	return svg;
 }
 
