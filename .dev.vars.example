@@ -1,0 +1,2 @@
+# Copie ce fichier en .dev.vars pour le développement local. Valeur factice, sans rapport avec la production.
+ROOM_PASSWORD=mot-de-passe-local

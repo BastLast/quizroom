@@ -50,7 +50,7 @@ a { color: inherit; }
 .icon-button:hover:not(:disabled) { background: rgb(120 150 150 / .25); }
 .link { padding: 0; border: 0; background: none; text-decoration: underline; cursor: pointer; }
 
-input:not([type="checkbox"], [type="radio"]), textarea { width: 100%; min-height: 44px; padding: .5rem .75rem; border: 2px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); }
+input:not([type="checkbox"], [type="radio"], [type="file"]), textarea { width: 100%; min-height: 44px; padding: .5rem .75rem; border: 2px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); }
 textarea { resize: vertical; }
 input[type="checkbox"], input[type="radio"] { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--night); }
 .form-error { min-height: 1.4em; font-weight: 600; }
@@ -92,6 +92,8 @@ input.pin-input { font-size: 2.25rem; font-weight: 800; letter-spacing: .08em; t
 .player-center { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; text-align: center; }
 .player-center h1 { font-size: clamp(1.75rem, 8vw, 2.75rem); }
 .join-form { align-items: stretch; max-width: 22rem; }
+.join-form h1 { font-size: 1.9rem; }
+.join-form .check { justify-content: center; }
 .join-form .form-error { color: #ffc9c0; }
 .pin-tag { font-size: 1.5rem; font-weight: 800; }
 .reconnecting { padding: .6rem; border-radius: 10px; background: var(--lamp); color: var(--ink); font-weight: 650; text-align: center; }
@@ -131,7 +133,6 @@ h1.player-question { font-size: clamp(1.25rem, 5.5vw, 1.9rem); overflow-wrap: an
 .host-bar .row { margin-left: auto; }
 .host-title { font-size: 1.15rem; }
 .host-pin { font-weight: 700; color: var(--lamp); font-variant-numeric: tabular-nums; }
-.signal { padding: .3rem .7rem; border-radius: 8px; background: var(--lamp); color: var(--ink); font-weight: 600; }
 .lobby { display: grid; flex: 1; grid-template-columns: minmax(18rem, 26rem) 1fr; gap: 2rem; align-items: stretch; }
 .door { display: grid; align-content: center; justify-items: center; gap: .75rem; padding: 1.5rem; border-radius: var(--radius); background: var(--lamp); color: var(--ink); text-align: center; }
 .door-pin { font-size: clamp(3rem, 6vw, 4.75rem); font-weight: 800; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }

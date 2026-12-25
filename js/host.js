@@ -1,17 +1,22 @@
-// Écran de l'hôte : ouvre la salle, mène la partie et affiche les réponses en direct.
+// Écran de l'hôte : affiche la partie tenue par le serveur et lui envoie des commandes.
 
+import { createRoom, hasSession, login } from "./api.js";
 import { openEditor } from "./editor.js";
-import { Game, RETURN_MS } from "./game.js";
-import { Room } from "./net.js";
+import { MAX_IMAGE_CHARS } from "./limits.js";
+import { Link } from "./net.js";
+import { serializeQuiz } from "./quiz.js";
+import { loadDraft, loadHosted, saveHosted } from "./store.js";
 import { badge, countdown, download, formatNumber, h, keepAwake, ordinal, plural, shape, toast } from "./ui.js";
 import { qrcode } from "../vendor/qrcode.mjs";
 
-// Laisse arriver une réponse partie à la dernière seconde, ou un dernier message avant de couper.
-const SETTLE_MS = 450;
-const AUTO_REVEAL_MS = 8000;
-const AUTO_SCORES_MS = 6000;
+const ENDINGS = {
+	closed: "La salle est fermée.",
+	expired: "La salle a expiré.",
+	"unknown-room": "Ta salle précédente n'existe plus.",
+	host: "Cette salle n'est plus la tienne.",
+	abuse: "Trop de messages envoyés, la salle a coupé la liaison."
+};
 
-const isToken = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 const formatPin = pin => `${pin.slice(0, 3)} ${pin.slice(3)}`;
 
 function qrSvg(text) {
@@ -41,216 +46,225 @@ function qrSvg(text) {
 
 export function openHost(root) {
 	let editor = null;
-	let game = null;
-	let room = null;
+	let link = null;
+	let pin = null;
+	let view = null;
+	let image = { index: -1, src: null };
 	let closed = false;
 	let releaseScreen = null;
 	let stopTimer = null;
-	let nextStep = null;
+	let uploading = false;
+	// Images que ce navigateur n'a pas : la partie peut commencer sans elles.
+	let unavailable = new Set();
 	// Parties de l'écran mises à jour à chaque réponse, sans tout redessiner.
 	let refreshLive = () => {};
-	const byToken = new Map();
-	const tokens = new Map();
 
-	const isBusy = () => Boolean(room);
+	const wait = text => root.replaceChildren(h("div", { class: "stage player-center", role: "status" }, h("div", { class: "spinner" }), h("p", {}, text)));
 
-	async function prepare() {
+	// --- Accès du propriétaire
+
+	async function enter() {
+		wait("Chargement…");
+		try {
+			const isOpen = await hasSession();
+			if (!closed) {
+				await (isOpen ? resume() : askPassword());
+			}
+		}
+		catch (error) {
+			if (!closed) {
+				askPassword(error.message);
+			}
+		}
+	}
+
+	function askPassword(problem = "") {
+		const password = h("input", { id: "password", type: "password", autocomplete: "current-password", required: true });
+		const remember = h("input", { type: "checkbox" });
+		const error = h("p", { class: "form-error", role: "alert" }, problem);
+		const submit = h("button", { class: "button primary big" }, "Entrer");
+		root.replaceChildren(h("div", { class: "player stage" }, h("form", {
+			class: "player-center join-form",
+			onsubmit: async event => {
+				event.preventDefault();
+				submit.disabled = true;
+				error.textContent = "";
+				try {
+					await login(password.value, remember.checked);
+					if (!closed) {
+						await resume();
+					}
+				}
+				catch (failure) {
+					error.textContent = failure.message;
+					password.select();
+				}
+				submit.disabled = false;
+			}
+		},
+			h("h1", {}, "Espace animateur"),
+			h("label", { for: "password" }, "Mot de passe"),
+			password,
+			h("label", { class: "check" }, remember, "Retenir sur cet appareil"),
+			error,
+			submit,
+			h("a", { href: "#/" }, "Rejoindre une partie"))));
+		password.focus();
+	}
+
+	/** Reprend la salle ouverte depuis ce navigateur, sinon montre l'éditeur. */
+	async function resume() {
+		const hosted = loadHosted();
+		if (hosted) {
+			connect(hosted);
+		}
+		else {
+			await prepare();
+		}
+	}
+
+	async function prepare(message, isError = true) {
 		const opened = await openEditor(root, { onStart: openRoom });
 		if (closed) {
 			opened.close();
 			return;
 		}
 		editor = opened;
+		if (message) {
+			toast(message, isError);
+		}
 	}
 
 	async function openRoom(quiz, options) {
 		editor = null;
-		root.replaceChildren(h("div", { class: "stage player-center", role: "status" }, h("div", { class: "spinner" }), h("p", {}, "Ouverture de la salle…")));
-		const opening = new Room({
-			onMessage: receive,
-			onLeave: lose,
-			onSignal: online => {
-				root.querySelector(".signal")?.toggleAttribute("hidden", online);
+		const heavy = quiz.questions.findIndex(question => question.image?.length > MAX_IMAGE_CHARS);
+		if (heavy >= 0) {
+			await prepare(`L'image de la question ${heavy + 1} est trop lourde.`);
+			return;
+		}
+		wait("Ouverture de la salle…");
+		const light = serializeQuiz(quiz);
+		light.questions.forEach((question, index) => {
+			if (quiz.questions[index].image) {
+				question.image = "à envoyer";
+			}
+			else {
+				delete question.image;
 			}
 		});
-		game = new Game(quiz, options);
-		game.quiz = quiz;
-		room = opening;
 		try {
-			await opening.open();
-		}
-		catch {
-			opening.close();
+			const hosted = await createRoom(light, options);
+			saveHosted(hosted);
 			if (!closed) {
-				room = null;
-				await prepare();
-				toast("Impossible d'ouvrir la salle : le service de mise en relation ne répond pas. Vérifie ta connexion et réessaie.", true);
+				connect(hosted);
 			}
-			return;
 		}
-		if (closed) {
-			opening.close();
-			return;
-		}
-		releaseScreen = keepAwake();
-		render();
-	}
-
-	// --- Messages des joueurs. Tout ce qui arrive ici est vérifié avant usage.
-
-	function receive(connection, message) {
-		if (!room) {
-			return;
-		}
-		const token = tokens.get(connection);
-		if (message.t === "hello" && !token) {
-			welcome(connection, message);
-		}
-		else if (message.t === "answer" && token && message.index === game.index && game.submit(token, message.choices)) {
-			sendView(token);
-			refreshLive();
-			closeIfComplete();
-		}
-		else if (message.t === "leave" && token) {
-			forget(token);
-			game.disconnect(token, true);
-			if (game.phase === "lobby") {
-				game.players.delete(token);
+		catch (error) {
+			if (closed) {
+				return;
 			}
-			room.drop(connection);
-			refreshLive();
-			closeIfComplete();
+			if (error.code === "session") {
+				askPassword(error.message);
+			}
+			else {
+				await prepare(error.message);
+			}
 		}
 	}
 
-	function welcome(connection, message) {
-		const { player, error } = isToken(message.token) ? game.join(message.token, message.name) : { error: "name" };
-		if (error) {
-			refuse(connection, error);
+	// --- Liaison avec la salle
+
+	function connect(hosted) {
+		pin = hosted.pin;
+		view = null;
+		unavailable = new Set();
+		wait("Connexion à la salle…");
+		releaseScreen ??= keepAwake();
+		link = new Link(pin, { hello: { t: "host", token: hosted.token }, onMessage: receive, onStatus: showStatus });
+	}
+
+	function showStatus(status) {
+		if (status === "unreachable") {
+			root.replaceChildren(h("div", { class: "stage player-center" },
+				h("h1", {}, "Salle injoignable"),
+				h("p", {}, "La partie continue sur le serveur. Vérifie ta connexion, puis reprends."),
+				h("button", { class: "button primary big", onclick: enter }, "Reprendre")));
 			return;
 		}
-		const previous = byToken.get(player.token);
-		if (previous) {
-			tokens.delete(previous);
-			refuse(previous, "replaced");
-		}
-		byToken.set(player.token, connection);
-		tokens.set(connection, player.token);
-		sendView(player.token);
-		sendImage(player.token);
-		refreshLive();
-	}
-
-	function lose(connection) {
-		const token = tokens.get(connection);
-		tokens.delete(connection);
-		if (!token || byToken.get(token) !== connection) {
-			return;
-		}
-		byToken.delete(token);
-		game.disconnect(token);
-		refreshLive();
-		setTimeout(closeIfComplete, RETURN_MS + 100);
-	}
-
-	function forget(token) {
-		const connection = byToken.get(token);
-		byToken.delete(token);
-		tokens.delete(connection);
-		return connection;
-	}
-
-	function refuse(connection, reason) {
-		connection.send({ t: "refused", reason });
-		const current = room;
-		setTimeout(() => current.drop(connection), SETTLE_MS);
-	}
-
-	function kick(player) {
-		if (!confirm(`Retirer ${player.name} de la salle ?`)) {
-			return;
-		}
-		const connection = forget(player.token);
-		game.kick(player.token);
-		if (connection) {
-			refuse(connection, "kicked");
-		}
-		refreshLive();
-		closeIfComplete();
-	}
-
-	const sendView = (token, ranking) => byToken.get(token)?.send({ t: "view", view: game.viewFor(token, ranking) });
-
-	function sendImage(token) {
-		if (["ready", "question", "reveal", "scores"].includes(game.phase) && game.options.textOnPhones && game.question.image) {
-			byToken.get(token)?.send({ t: "image", index: game.index, src: game.question.image });
+		if (view && !root.querySelector(".reconnecting")) {
+			root.firstElementChild.prepend(h("div", { class: "reconnecting", role: "status" }, "Connexion perdue, je réessaie…"));
 		}
 	}
 
-	function broadcast() {
-		const ranking = game.ranking();
-		for (const token of byToken.keys()) {
-			sendView(token, ranking);
+	function receive(message) {
+		if (message.t === "view") {
+			const isSameScreen = view?.phase === message.view.phase && view.index === message.view.index && !root.querySelector(".reconnecting");
+			view = message.view;
+			uploadImages();
+			if (isSameScreen) {
+				refreshLive();
+			}
+			else {
+				render();
+			}
 		}
-		if (game.phase === "ready") {
-			[...byToken.keys()].forEach(sendImage);
+		else if (message.t === "image") {
+			image = message;
+			root.querySelector(".host-image")?.replaceChildren(picture());
 		}
-	}
-
-	// --- Déroulement
-
-	/** Une seule étape programmée à la fois ; tout changement de phase l'annule. */
-	function schedule(action, delay) {
-		clearTimeout(nextStep);
-		nextStep = setTimeout(action, delay);
-	}
-
-	function enter(change) {
-		clearTimeout(nextStep);
-		nextStep = null;
-		change();
-		broadcast();
-		render();
-	}
-
-	const openQuestion = () => enter(() => game.nextQuestion());
-	const openAnswers = () => enter(() => game.openAnswers());
-	const reveal = () => enter(() => game.closeAnswers());
-	const showScores = () => enter(() => game.showScores());
-	const finish = () => enter(() => game.finish());
-	const advance = () => (game.isLast ? finish() : openQuestion());
-
-	function closeIfComplete() {
-		if (room && game.phase === "question" && game.everyoneAnswered) {
-			schedule(reveal, SETTLE_MS);
+		else if (message.t === "csv") {
+			download("quizroom-resultats.csv", message.text, "text/csv;charset=utf-8");
+		}
+		else if (message.t === "refused") {
+			leaveRoom(message.reason);
 		}
 	}
 
-	function replay() {
-		const { quiz } = game;
-		enter(() => {
-			game = game.restart(quiz);
-			game.quiz = quiz;
-		});
-	}
-
-	function shutDown() {
-		clearTimeout(nextStep);
+	function leaveRoom(reason) {
 		stopTimer?.();
 		stopTimer = null;
 		releaseScreen?.();
 		releaseScreen = null;
-		if (room) {
-			const leaving = room;
-			room = null;
-			for (const connection of byToken.values()) {
-				connection.send({ t: "refused", reason: "closed" });
-			}
-			setTimeout(() => leaving.close(), SETTLE_MS);
-		}
-		byToken.clear();
-		tokens.clear();
 		refreshLive = () => {};
+		link = null;
+		if (reason === "busy" || reason === "full") {
+			showStatus("unreachable");
+			return;
+		}
+		// Coupée pour abus, la salle existe encore : on garde de quoi la reprendre.
+		if (reason !== "abuse") {
+			saveHosted(null);
+		}
+		prepare(ENDINGS[reason] ?? "La salle a coupé la liaison.", reason !== "closed");
+	}
+
+	/** Envoie au serveur les images qu'il attend, depuis le brouillon de ce navigateur. */
+	async function uploadImages() {
+		if (uploading || view.missingImages.every(id => unavailable.has(id))) {
+			return;
+		}
+		uploading = true;
+		const draft = await loadDraft();
+		for (const id of view.missingImages) {
+			const src = draft?.quiz.questions[Number(id.slice(3))]?.image;
+			if (!src) {
+				unavailable.add(id);
+			}
+			else {
+				link?.send({ t: "image", id, src });
+			}
+		}
+		uploading = false;
+		refreshLive();
+	}
+
+	const send = message => link?.send(message) || toast("Pas encore reconnecté, réessaie dans un instant.", true);
+	const next = () => send({ t: "next", phase: view.phase, index: view.index });
+
+	function kick(player) {
+		if (confirm(`Retirer ${player.name} de la salle ?`)) {
+			send({ t: "kick", id: player.id });
+		}
 	}
 
 	// --- Affichage
@@ -260,58 +274,60 @@ export function openHost(root) {
 		stopTimer = null;
 		refreshLive = () => {};
 		const screens = { lobby: renderLobby, ready: renderReady, question: renderQuestion, reveal: renderReveal, scores: renderScores, end: renderEnd };
-		root.replaceChildren(h("div", { class: `stage host` }, topBar(), screens[game.phase]()));
+		const [bar, refreshBar] = topBar();
+		root.replaceChildren(h("div", { class: "stage host" }, bar, screens[view.phase]()));
+		const refreshScreen = refreshLive;
+		refreshLive = () => {
+			refreshBar();
+			refreshScreen();
+		};
 		refreshLive();
 		root.querySelector("[data-next]")?.focus({ preventScroll: true });
 	}
 
 	/** Le texte du bouton dit l'état quand il est actif, l'action sinon. */
 	function toggle(action, state, isOn, change) {
-		const button = h("button", { class: "button quiet", onclick: () => {
-			change(!isOn());
-			show();
-			refreshLive();
-		} });
+		const button = h("button", { class: "button quiet", onclick: () => change(!isOn()) });
 		const show = () => {
 			button.textContent = isOn() ? state : action;
 			button.classList.toggle("active", isOn());
 		};
-		show();
-		return button;
+		return [button, show];
 	}
 
 	function topBar() {
-		const playing = !["lobby", "end"].includes(game.phase);
-		return h("header", { class: "host-bar" },
-			h("strong", { class: "host-title" }, game.title),
-			playing ? h("span", { class: "progress" }, `Question ${game.index + 1} / ${game.questions.length}`) : null,
-			h("span", { class: "host-pin" }, `Salle ${formatPin(room.pin)}`),
-			h("p", { class: "signal", hidden: room.online, role: "status" }, "Hors ligne : les nouveaux joueurs ne peuvent pas entrer."),
+		const playing = !["lobby", "end"].includes(view.phase);
+		const [lock, showLock] = toggle("Verrouiller l'entrée", "Entrée verrouillée", () => view.locked, value => send({ t: "lock", value }));
+		const [hide, showHide] = toggle("Masquer les choix", "Choix masqués", () => view.options.hideChoices, value => send({ t: "hide", value }));
+		return [h("header", { class: "host-bar" },
+			h("strong", { class: "host-title" }, view.title),
+			playing ? h("span", { class: "progress" }, `Question ${view.index + 1} / ${view.total}`) : null,
+			h("span", { class: "host-pin" }, `Salle ${formatPin(pin)}`),
 			h("div", { class: "row" },
-				toggle("Verrouiller l'entrée", "Entrée verrouillée", () => game.locked, value => {
-					game.locked = value;
-				}),
-				playing ? toggle("Masquer les choix", "Choix masqués", () => game.options.hideChoices, value => {
-					game.options.hideChoices = value;
-				}) : null,
-				playing ? h("button", { class: "button quiet", onclick: () => confirm("Terminer la partie maintenant et afficher le podium ?") && finish() }, "Terminer") : null,
+				lock,
+				playing ? hide : null,
+				playing ? h("button", { class: "button quiet", onclick: () => confirm("Terminer la partie maintenant et afficher le podium ?") && send({ t: "finish" }) }, "Terminer") : null,
 				h("button", { class: "button quiet", onclick: () => {
 					if (confirm("Fermer la salle ? Tous les joueurs seront déconnectés.")) {
-						shutDown();
-						prepare();
+						send({ t: "close" });
 					}
-				} }, "Fermer la salle")));
+				} }, "Fermer la salle"))), () => {
+			showLock();
+			showHide();
+		}];
 	}
 
 	function renderLobby() {
-		const link = `${location.origin}${location.pathname}#/join/${room.pin}`;
+		const link = `${location.origin}${location.pathname}#/join/${pin}`;
 		const count = h("h2", {});
 		const players = h("ul", { class: "chips" });
-		const start = h("button", { class: "button primary big", "data-next": true, onclick: openQuestion }, "Commencer");
+		const start = h("button", { class: "button primary big", "data-next": true, onclick: next }, "Commencer");
 		refreshLive = () => {
-			const all = [...game.players.values()];
+			const all = view.players;
+			const pending = view.missingImages.filter(id => !unavailable.has(id)).length;
 			count.textContent = all.length === 0 ? "En attente des joueurs…" : plural(all.length, "joueur");
-			start.disabled = !all.some(player => player.online);
+			start.disabled = pending > 0 || !all.some(player => player.online);
+			start.textContent = pending > 0 ? `Envoi des images (${pending})…` : "Commencer";
 			players.replaceChildren(...all.map(player => h("li", { class: `chip ${player.online ? "" : "offline"}` },
 				player.name,
 				h("button", { class: "icon-button", "aria-label": `Retirer ${player.name}`, title: "Retirer", onclick: () => kick(player) }, "✕"))));
@@ -319,7 +335,7 @@ export function openHost(root) {
 		return h("div", { class: "lobby" },
 			h("section", { class: "door" },
 				h("p", {}, "Code de la salle"),
-				h("p", { class: "door-pin" }, formatPin(room.pin)),
+				h("p", { class: "door-pin" }, formatPin(pin)),
 				qrSvg(link),
 				h("p", { class: "door-link" }, link.replace(/^https?:\/\//, "")),
 				h("button", { class: "button dark", onclick: async () => {
@@ -334,55 +350,60 @@ export function openHost(root) {
 			h("section", { class: "waiting" },
 				count,
 				players,
-				h("p", { class: "muted" }, "Garde cet onglet ouvert : c'est lui qui fait tourner la partie."),
+				h("p", { class: "muted" }, "La partie vit sur le serveur : tu peux recharger cette page sans la perdre."),
 				start));
 	}
 
+	const picture = () => (image.index === view.index ? h("img", { src: image.src, alt: "" }) : "");
+
 	const statement = () => [
-		game.question.text ? h("h1", { class: "host-question" }, game.question.text) : null,
-		game.question.image ? h("div", { class: "host-image" }, h("img", { src: game.question.image, alt: "" })) : null
+		view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null,
+		view.question.hasImage ? h("div", { class: "host-image" }, picture()) : null
 	];
 
 	function renderReady() {
 		const number = h("span", { class: "ready-number" });
-		stopTimer = countdown({ remaining: Math.max(0, game.deadline - Date.now()), duration: 4000, number, onEnd: openAnswers });
-		return h("div", { class: "host-ready" }, game.question.text ? h("h1", { class: "host-question" }, game.question.text) : null, number,
-			h("p", {}, game.question.multiple ? "Plusieurs réponses possibles" : "Une seule bonne réponse"));
+		stopTimer = countdown({ remaining: view.remaining, duration: view.duration, number });
+		return h("div", { class: "host-ready" }, view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null, number,
+			h("p", {}, view.question.multiple ? "Plusieurs réponses possibles" : "Une seule bonne réponse"));
 	}
+
+	const answeredCount = () => view.players.filter(player => player.choices !== null).length;
+	const ranking = () => [...view.players].sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
 
 	/** Une ligne par joueur : son choix, ou seulement le fait qu'il a répondu. */
 	function livePlayers(showResult) {
 		const list = h("ul", { class: "live-list" });
 		return [list, () => {
-			const hidden = game.options.hideChoices && !showResult;
-			list.replaceChildren(...[...game.players.values()].map(player => {
-				const answer = player.answers[game.index];
-				const state = !answer
+			const hidden = view.options.hideChoices && !showResult;
+			list.replaceChildren(...view.players.map(player => {
+				const hasAnswered = player.choices !== null;
+				const state = !hasAnswered
 					? h("span", { class: "muted" }, player.online ? (showResult ? "pas de réponse" : "réfléchit…") : "déconnecté")
 					: hidden
 						? h("span", { class: "answered" }, "a répondu")
-						: h("span", { class: "live-choices" }, answer.choices.map(badge));
-				return h("li", { class: `${player.online ? "" : "offline"} ${showResult && answer ? (answer.ok ? "ok" : "ko") : ""}` },
+						: h("span", { class: "live-choices" }, player.choices.map(badge));
+				return h("li", { class: `${player.online ? "" : "offline"} ${showResult && hasAnswered ? (player.ok ? "ok" : "ko") : ""}` },
 					h("span", { class: "live-name" }, player.name),
 					state,
-					showResult ? h("strong", {}, `+${formatNumber(answer?.gained ?? 0)}`) : null,
+					showResult ? h("strong", {}, `+${formatNumber(player.gained)}`) : null,
 					showResult ? null : h("button", { class: "icon-button", "aria-label": `Retirer ${player.name}`, title: "Retirer", onclick: () => kick(player) }, "✕"));
 			}));
 		}];
 	}
 
 	function answerGrid(showResult) {
-		const bars = game.question.answers.map(() => h("div", { class: "vote-bar" }));
-		const counts = game.question.answers.map(() => h("strong", { class: "vote-count" }));
-		const grid = h("ul", { class: "host-answers" }, game.question.answers.map((answer, index) => h("li", {
+		const bars = view.question.answers.map(() => h("div", { class: "vote-bar" }));
+		const counts = view.question.answers.map(() => h("strong", { class: "vote-count" }));
+		const grid = h("ul", { class: "host-answers" }, view.question.answers.map((answer, index) => h("li", {
 			class: `answer answer-${index} ${showResult ? (answer.correct ? "correct" : "wrong") : ""}`
 		}, bars[index], shape(index), h("span", {}, answer.text), showResult && answer.correct ? h("span", { class: "tick", role: "img", "aria-label": "Bonne réponse" }, "✓") : null, counts[index])));
 		return [grid, () => {
-			const visible = showResult || !game.options.hideChoices;
-			const tally = game.tally();
-			const total = Math.max(1, game.answeredCount);
-			tally.forEach((votes, index) => {
-				bars[index].style.transform = `scaleX(${visible ? votes / total : 0})`;
+			const visible = showResult || !view.options.hideChoices;
+			const total = Math.max(1, answeredCount());
+			bars.forEach((bar, index) => {
+				const votes = view.players.filter(player => player.choices?.includes(index)).length;
+				bar.style.transform = `scaleX(${visible ? votes / total : 0})`;
 				counts[index].textContent = visible ? String(votes) : "";
 			});
 		}];
@@ -395,23 +416,22 @@ export function openHost(root) {
 		const [list, refreshList] = livePlayers(false);
 		const [grid, refreshGrid] = answerGrid(false);
 		refreshLive = () => {
-			count.textContent = `${game.answeredCount} / ${plural(game.players.size, "réponse")}`;
+			count.textContent = `${answeredCount()} / ${plural(view.players.length, "réponse")}`;
 			refreshList();
 			refreshGrid();
 		};
 		stopTimer = countdown({
-			remaining: Math.max(0, game.deadline - Date.now()),
-			duration: game.question.duration * 1000,
+			remaining: view.remaining,
+			duration: view.duration,
 			number,
-			bar,
-			onEnd: () => schedule(reveal, SETTLE_MS)
+			bar
 		});
 		return h("div", { class: "host-play" },
 			h("section", { class: "board" },
 				h("div", { class: "timer" }, h("div", { class: "timer-track" }, bar), number),
 				statement(), grid),
 			h("aside", { class: "live" }, count, list,
-				h("button", { class: "button", onclick: reveal }, "Arrêter le chrono")));
+				h("button", { class: "button", onclick: next }, "Arrêter le chrono")));
 	}
 
 	function renderReveal() {
@@ -421,66 +441,58 @@ export function openHost(root) {
 			refreshList();
 			refreshGrid();
 		};
-		if (game.options.autoAdvance) {
-			schedule(game.isLast ? finish : showScores, AUTO_REVEAL_MS);
-		}
-		const winners = [...game.players.values()].filter(player => player.answers[game.index]?.ok).length;
+		const isLast = view.index === view.total - 1;
+		const winners = view.players.filter(player => player.ok).length;
 		return h("div", { class: "host-play" },
 			h("section", { class: "board" }, statement(), grid,
-				game.question.explanation ? h("p", { class: "explanation" }, game.question.explanation) : null),
+				view.question.explanation ? h("p", { class: "explanation" }, view.question.explanation) : null),
 			h("aside", { class: "live" },
-				h("h2", {}, `${winners} / ${plural(game.players.size, "bonne réponse").replace(/bonne réponses/, "bonnes réponses")}`),
+				h("h2", {}, `${winners} / ${plural(view.players.length, "bonne réponse").replace(/bonne réponses/, "bonnes réponses")}`),
 				list,
-				h("button", { class: "button primary big", "data-next": true, onclick: game.isLast ? finish : showScores }, game.isLast ? "Voir le podium" : "Classement")));
+				h("button", { class: "button primary big", "data-next": true, onclick: next }, isLast ? "Voir le podium" : "Classement")));
 	}
 
 	function rankingTable(limit = Infinity) {
-		return h("ol", { class: "ranking" }, game.ranking().slice(0, limit).map(({ player, rank }) => {
-			const gained = player.answers[game.index]?.gained ?? 0;
-			return h("li", { class: player.online ? "" : "offline" },
-				h("span", { class: "rank" }, String(rank)),
+		return h("ol", { class: "ranking" }, ranking().slice(0, limit).map(player => h("li", { class: player.online ? "" : "offline" },
+				h("span", { class: "rank" }, String(player.rank)),
 				h("span", { class: "live-name" }, player.name),
-				game.phase === "scores" && gained > 0 ? h("span", { class: "gained" }, `+${formatNumber(gained)}`) : null,
-				h("strong", {}, formatNumber(player.score)));
-		}));
+				view.phase === "scores" && player.gained > 0 ? h("span", { class: "gained" }, `+${formatNumber(player.gained)}`) : null,
+				h("strong", {}, formatNumber(player.score)))));
 	}
 
 	function renderScores() {
 		const table = h("div", {});
 		refreshLive = () => table.replaceChildren(rankingTable(10));
-		if (game.options.autoAdvance) {
-			schedule(advance, AUTO_SCORES_MS);
-		}
 		return h("div", { class: "host-scores" },
 			h("h1", {}, "Classement"),
 			table,
-			h("button", { class: "button primary big", "data-next": true, onclick: advance }, "Question suivante"));
+			h("button", { class: "button primary big", "data-next": true, onclick: next }, "Question suivante"));
 	}
 
 	function renderEnd() {
-		const podium = game.ranking().slice(0, 3);
+		const podium = ranking().slice(0, 3);
 		// Sur l'estrade : deuxième à gauche, premier au centre, troisième à droite.
-		const steps = [podium[1], podium[0], podium[2]].filter(Boolean).map(({ player, rank }) => h("li", { class: `step step-${rank}` },
+		const steps = [podium[1], podium[0], podium[2]].filter(Boolean).map(player => h("li", { class: `step step-${player.rank}` },
 			h("strong", { class: "step-name" }, player.name),
 			h("span", {}, plural(player.score, "point")),
-			h("div", { class: "step-block" }, ordinal(rank))));
+			h("div", { class: "step-block" }, ordinal(player.rank))));
 		return h("div", { class: "host-end" },
 			h("h1", {}, "Podium"),
 			h("ol", { class: "podium" }, steps),
-			game.players.size > 3 ? rankingTable() : null,
+			view.players.length > 3 ? rankingTable() : null,
 			h("div", { class: "row" },
-				h("button", { class: "button primary big", "data-next": true, onclick: replay }, "Rejouer avec les mêmes joueurs"),
-				h("button", { class: "button big", onclick: () => download("quizroom-resultats.csv", game.toCsv(), "text/csv;charset=utf-8") }, "Exporter les résultats (CSV)")));
+				h("button", { class: "button primary big", "data-next": true, onclick: () => send({ t: "replay" }) }, "Rejouer avec les mêmes joueurs"),
+				h("button", { class: "button big", onclick: () => send({ t: "csv" }) }, "Exporter les résultats (CSV)")));
 	}
 
-	prepare();
+	enter();
 
 	return {
-		isBusy,
-		canLeave: () => !isBusy() || confirm("Quitter ferme la salle et perd la partie. Continuer ?"),
 		close() {
 			closed = true;
-			shutDown();
+			stopTimer?.();
+			releaseScreen?.();
+			link?.close();
 			editor?.close();
 		}
 	};

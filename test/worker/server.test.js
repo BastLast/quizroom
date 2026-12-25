@@ -1,0 +1,404 @@
+import { evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import { beforeEach, expect, test, vi } from "vitest";
+import worker from "../../worker/index.js";
+import { MAX_IMAGE_CHARS, MAX_PLAYERS, MAX_SOCKETS, PLAYER_RATE, ROOMS_PER_DAY, ROOM_IDLE_MS, ROOM_LIFETIME_MS } from "../../js/limits.js";
+
+const ORIGIN = "https://quizroom.test";
+const PASSWORD = "mot-de-passe-de-test";
+const IMAGE = "data:image/png;base64,AAAA";
+const QUIZ = {
+	title: "Test",
+	questions: [
+		{ question: "Un", image: "à envoyer", duration: 20, answers: ["a", "b"], correct: 1 },
+		{ question: "Deux", duration: 20, answers: ["a", "b"], correct: 0 }
+	]
+};
+let client = 0;
+let ip;
+
+beforeEach(async () => {
+	await reset();
+	ip = `192.0.2.${++client}`;
+});
+
+const call = (path, { method = "GET", body, headers = {} } = {}) => {
+	const text = body === undefined ? undefined : JSON.stringify(body);
+	return exports.default.fetch(ORIGIN + path, {
+		method,
+		body: text,
+		headers: { "CF-Connecting-IP": ip, ...(method === "GET" ? {} : { Origin: ORIGIN }), ...(text ? { "Content-Length": String(new TextEncoder().encode(text).length) } : {}), ...headers }
+	});
+};
+const login = (password = PASSWORD, extra = {}) => call("/api/session", { method: "POST", body: { password, ...extra } });
+
+async function openRoom(quiz = QUIZ, options = {}) {
+	const cookie = (await login()).headers.get("Set-Cookie").split(";")[0];
+	const response = await call("/api/rooms", { method: "POST", body: { quiz, options }, headers: { Cookie: cookie } });
+	expect(response.status).toBe(201);
+	const room = await response.json();
+	return { ...room, cookie, stub: env.ROOMS.getByName(room.pin) };
+}
+
+/** Branche un client et garde tout ce qu'il reçoit. */
+async function connect(pin, hello, headers = {}) {
+	const response = await call(`/api/rooms/${pin}/live`, { headers: { Upgrade: "websocket", Origin: ORIGIN, ...headers } });
+	expect(response.status).toBe(101);
+	const socket = response.webSocket;
+	const received = [];
+	let code = null;
+	socket.addEventListener("message", event => {
+		received.push(event.data === "pong" ? "pong" : JSON.parse(event.data));
+	});
+	socket.addEventListener("close", event => {
+		code = event.code;
+	});
+	socket.accept();
+	const peer = {
+		socket,
+		received,
+		get code() {
+			return code;
+		},
+		get view() {
+			return received.findLast(message => message.t === "view")?.view;
+		},
+		get refusal() {
+			return received.find(message => message.t === "refused")?.reason;
+		},
+		send: message => socket.send(typeof message === "string" ? message : JSON.stringify(message)),
+		until: check => vi.waitFor(() => expect(check(peer)).toBeTruthy())
+	};
+	if (hello) {
+		peer.send(hello);
+	}
+	return peer;
+}
+
+const token = number => String(number).padStart(32, "0");
+const join = (pin, number, name = `J${number}`) => connect(pin, { t: "hello", token: token(number), name });
+const next = host => host.send({ t: "next", phase: host.view.phase, index: host.view.index });
+
+async function startGame(playerCount = 2, options = {}) {
+	const room = await openRoom(QUIZ, options);
+	const host = await connect(room.pin, { t: "host", token: room.token });
+	await host.until(peer => peer.view);
+	host.send({ t: "image", id: "img0", src: IMAGE });
+	const players = [];
+	for (let number = 1; number <= playerCount; number++) {
+		const player = await join(room.pin, number);
+		await player.until(peer => peer.view);
+		players.push(player);
+	}
+	await host.until(peer => peer.view.players.length === playerCount && peer.view.missingImages.length === 0);
+	return { ...room, host, players };
+}
+
+async function openQuestion(game) {
+	next(game.host);
+	await game.host.until(peer => peer.view.phase === "ready");
+	await runInDurableObject(game.stub, room => {
+		room.game.deadline = Date.now();
+	});
+	expect(await runDurableObjectAlarm(game.stub)).toBe(true);
+	await game.host.until(peer => peer.view.phase === "question");
+}
+
+test("accès : mot de passe, session signée, cookie protégé", async () => {
+	expect((await call("/api/session")).status).toBe(401);
+	expect((await login("faux")).status).toBe(401);
+	const response = await login();
+	expect(response.status).toBe(204);
+	const cookie = response.headers.get("Set-Cookie");
+	expect(cookie).toMatch(/HttpOnly/);
+	expect(cookie).toMatch(/Secure/);
+	expect(cookie).toMatch(/SameSite=Strict/);
+	expect(cookie).not.toMatch(/Max-Age/);
+	expect((await login(PASSWORD, { remember: true })).headers.get("Set-Cookie")).toMatch(/Max-Age=7776000/);
+	const value = cookie.split(";")[0];
+	expect((await call("/api/session", { headers: { Cookie: value } })).status).toBe(204);
+	const tampered = value.replace(/=(\d)/, (_, digit) => `=${(Number(digit) % 9) + 1}`);
+	expect((await call("/api/session", { headers: { Cookie: tampered } })).status).toBe(401);
+});
+
+test("création refusée sans session, sans origine valable, ou quiz invalide", async () => {
+	expect((await call("/api/rooms", { method: "POST", body: { quiz: QUIZ } })).status).toBe(401);
+	expect((await call("/api/rooms", { method: "POST", body: { quiz: QUIZ }, headers: { Origin: "https://ailleurs.test" } })).status).toBe(403);
+	const { cookie } = await openRoom();
+	for (const quiz of [null, { questions: [] }, { questions: [{ question: "x", answers: ["a"] }] }, { questions: Array(51).fill(QUIZ.questions[1]) }]) {
+		expect((await call("/api/rooms", { method: "POST", body: { quiz }, headers: { Cookie: cookie } })).status).toBe(400);
+	}
+	const huge = { ...QUIZ, padding: "x".repeat(200_001) };
+	expect((await call("/api/rooms", { method: "POST", body: { quiz: huge }, headers: { Cookie: cookie } })).status).toBe(400);
+});
+
+test("limite les essais de mot de passe par adresse, sans bloquer les autres", async () => {
+	const statuses = [];
+	for (let attempt = 0; attempt < 8; attempt++) {
+		statuses.push((await login("faux")).status);
+	}
+	expect(statuses).toContain(429);
+	expect((await login()).status).toBe(429);
+	ip = "198.51.100.1";
+	expect((await login()).status).toBe(204);
+});
+
+test("limite les requêtes par adresse", async () => {
+	const statuses = await Promise.all(Array.from({ length: 120 }, () => call("/api/session").then(response => response.status)));
+	expect(statuses).toContain(429);
+});
+
+test("plafond quotidien de salles, remis à zéro le lendemain", async () => {
+	const { cookie } = await openRoom();
+	const quota = env.QUOTA.getByName("global");
+	const day = new Date().toISOString().slice(0, 10);
+	await runInDurableObject(quota, (_, state) => state.storage.kv.put("rooms", { day, count: ROOMS_PER_DAY }));
+	const response = await call("/api/rooms", { method: "POST", body: { quiz: QUIZ }, headers: { Cookie: cookie } });
+	expect(response.status).toBe(429);
+	expect(await response.json()).toEqual({ error: "daily-limit" });
+	await runInDurableObject(quota, (_, state) => state.storage.kv.put("rooms", { day: "2000-01-01", count: ROOMS_PER_DAY }));
+	expect((await call("/api/rooms", { method: "POST", body: { quiz: QUIZ }, headers: { Cookie: cookie } })).status).toBe(201);
+});
+
+test("un code inexistant est refusé sans rien écrire", async () => {
+	const visitor = await join("123456", 1);
+	await visitor.until(peer => peer.refusal === "unknown-room");
+	await runInDurableObject(env.ROOMS.getByName("123456"), async (_, state) => {
+		expect([...state.storage.kv.list()]).toEqual([]);
+		expect(await state.storage.getAlarm()).toBe(null);
+	});
+});
+
+test("liaison refusée depuis un autre site", async () => {
+	const { pin } = await openRoom();
+	const response = await call(`/api/rooms/${pin}/live`, { headers: { Upgrade: "websocket", Origin: "https://ailleurs.test" } });
+	expect(response.status).toBe(403);
+});
+
+test("seul le jeton de l'hôte donne les commandes", async () => {
+	const { pin } = await openRoom();
+	const impostor = await connect(pin, { t: "host", token: token(9) });
+	await impostor.until(peer => peer.refusal === "host");
+	const { host, players: [player] } = await startGame(1);
+	player.send({ t: "next", phase: "lobby", index: -1 });
+	player.send({ t: "close" });
+	player.send("ping");
+	await player.until(peer => peer.received.includes("pong"));
+	expect(host.view.phase).toBe("lobby");
+});
+
+test("partie complète, sommeil compris, sans perdre de réponse", async () => {
+	const game = await startGame(2);
+	const { host, players: [ana, bob], stub } = game;
+	await openQuestion(game);
+	expect(ana.received.find(message => message.t === "image").src).toBe(IMAGE);
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await host.until(peer => peer.view.players[0].choices);
+	expect(JSON.stringify([host.received, bob.received])).not.toContain(token(1));
+
+	// La réponse d'Ana n'est pas encore enregistrée : elle doit survivre au sommeil de la salle.
+	await runInDurableObject(stub, (_, state) => expect(state.storage.kv.get("state").players[0].answers).toEqual([]));
+	await evictDurableObject(stub);
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	await host.until(peer => peer.view.phase === "reveal");
+	expect(host.view.players.map(player => player.ok)).toEqual([true, false]);
+
+	await evictDurableObject(stub);
+	next(host);
+	await host.until(peer => peer.view.phase === "scores");
+	next(host);
+	await host.until(peer => peer.view.phase === "ready");
+	next(host);
+	await host.until(peer => peer.view.phase === "question");
+	// Un double clic porte l'ancienne étape : il est ignoré.
+	host.send({ t: "next", phase: "ready", index: 1 });
+	next(host);
+	await host.until(peer => peer.view.phase === "reveal");
+	next(host);
+	await host.until(peer => peer.view.phase === "end");
+	await ana.until(peer => peer.view.phase === "end");
+	expect(ana.view.rank).toBe(1);
+	host.send({ t: "csv" });
+	await host.until(peer => peer.received.some(message => message.t === "csv" && message.text.includes("J1")));
+	host.send({ t: "replay" });
+	await ana.until(peer => peer.view.phase === "lobby" && peer.view.score === 0);
+});
+
+test("la partie avance sans l'hôte, qui la reprend ensuite", async () => {
+	const game = await startGame(1);
+	await openQuestion(game);
+	game.host.socket.close(1000);
+	await runInDurableObject(game.stub, room => {
+		room.game.deadline = Date.now() - 1000;
+	});
+	await runDurableObjectAlarm(game.stub);
+	await game.players[0].until(peer => peer.view.phase === "reveal");
+	const host = await connect(game.pin, { t: "host", token: game.token });
+	await host.until(peer => peer.view?.phase === "reveal");
+	expect(host.received.some(message => message.t === "image")).toBe(true);
+});
+
+test("une réponse donnée juste avant une coupure compte, et le joueur retrouve sa place", async () => {
+	const game = await startGame(2);
+	await openQuestion(game);
+	const [ana, bob] = game.players;
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await ana.until(peer => peer.view.choices);
+	await evictDurableObject(game.stub);
+	ana.socket.close(1000);
+	await game.host.until(peer => !peer.view.players[0].online);
+	const back = await join(game.pin, 1, "Autre nom");
+	await back.until(peer => peer.view?.choices?.[0] === 1);
+	expect(back.view.name).toBe("J1");
+	// Une seconde liaison avec le même jeton remplace la première.
+	const second = await join(game.pin, 1);
+	await back.until(peer => peer.refusal === "replaced");
+	bob.send({ t: "answer", index: 0, choices: [1] });
+	await second.until(peer => peer.view?.phase === "reveal" && peer.view.ok);
+});
+
+test("exclusion, verrouillage et salle pleine", async () => {
+	const { pin, host, players: [ana] } = await startGame(2);
+	host.send({ t: "kick", id: host.view.players[0].id });
+	await ana.until(peer => peer.refusal === "kicked");
+	const back = await join(pin, 1);
+	await back.until(peer => peer.refusal === "kicked");
+	host.send({ t: "lock", value: true });
+	await host.until(peer => peer.view.locked);
+	await (await join(pin, 3)).until(peer => peer.refusal === "locked");
+	host.send({ t: "lock", value: false });
+	await host.until(peer => !peer.view.locked);
+	await runInDurableObject(env.ROOMS.getByName(pin), room => {
+		for (let number = room.game.players.size; number < MAX_PLAYERS; number++) {
+			room.game.join(token(1000 + number), `r${number}`);
+		}
+	});
+	await (await join(pin, 4)).until(peer => peer.refusal === "full");
+});
+
+test("les liaisons muettes ne bloquent pas la salle", async () => {
+	const { pin, stub } = await openRoom();
+	await runInDurableObject(stub, (_, state) => {
+		for (let number = 0; number < MAX_SOCKETS; number++) {
+			const [, server] = Object.values(new WebSocketPair());
+			state.acceptWebSocket(server);
+			server.serializeAttachment({ openedAt: Date.now() });
+		}
+	});
+	await (await connect(pin)).until(peer => peer.refusal === "full");
+	await runInDurableObject(stub, (_, state) => state.getWebSockets().forEach(socket => socket.serializeAttachment({ openedAt: 0 })));
+	await (await join(pin, 1)).until(peer => peer.view?.phase === "lobby");
+});
+
+test("coupe les abus : rafale, message géant, message illisible toléré", async () => {
+	const { pin, host, players: [ana, bob] } = await startGame(2);
+	ana.send("{pas du json");
+	ana.send(JSON.stringify({ t: "answer", index: 0, choices: [0] }));
+	expect(ana.refusal).toBe(undefined);
+	for (let count = 0; count < PLAYER_RATE.burst + 5; count++) {
+		ana.send({ t: "rien" });
+	}
+	await ana.until(peer => peer.refusal === "abuse");
+	bob.send({ t: "rien", bourrage: "x".repeat(2000) });
+	await bob.until(peer => peer.refusal === "abuse");
+	await host.until(peer => peer.view.players.every(player => !player.online));
+	await (await join(pin, 1)).until(peer => peer.view);
+});
+
+test("images : seulement celles attendues, valides et assez légères", async () => {
+	const room = await openRoom();
+	const host = await connect(room.pin, { t: "host", token: room.token });
+	await host.until(peer => peer.view);
+	for (const image of [{ id: "img1", src: IMAGE }, { id: "img0", src: "javascript:alert(1)" }, { id: "img0", src: `${IMAGE}${"A".repeat(MAX_IMAGE_CHARS)}` }]) {
+		host.send({ t: "image", ...image });
+	}
+	host.send({ t: "lock", value: true });
+	await host.until(peer => peer.view.locked);
+	expect(host.view.missingImages).toEqual(["img0"]);
+	host.send({ t: "image", id: "img0", src: IMAGE });
+	await host.until(peer => peer.view.missingImages.length === 0);
+});
+
+test("fermeture et expiration effacent tout le stockage", async () => {
+	const isEmpty = stub => runInDurableObject(stub, async (_, state) => [...state.storage.kv.list()].length === 0 && await state.storage.getAlarm() === null);
+	const closed = await startGame(1);
+	closed.host.send({ t: "close" });
+	await closed.players[0].until(peer => peer.refusal === "closed");
+	await closed.host.until(peer => peer.refusal === "closed");
+	expect(await isEmpty(closed.stub)).toBe(true);
+
+	for (const age of [{ activeAt: Date.now() - ROOM_IDLE_MS }, { createdAt: Date.now() - ROOM_LIFETIME_MS }]) {
+		const game = await startGame(1);
+		await runInDurableObject(game.stub, room => {
+			room.activeAt = age.activeAt ?? room.activeAt;
+			room.room.createdAt = age.createdAt ?? room.room.createdAt;
+		});
+		expect(await runDurableObjectAlarm(game.stub)).toBe(true);
+		await game.players[0].until(peer => peer.refusal === "expired");
+		expect(await isEmpty(game.stub)).toBe(true);
+	}
+});
+
+test("hors de l'API, le Worker ne fait rien", async () => {
+	expect((await call("/inconnu")).status).toBe(404);
+	expect((await call("/api/inconnu")).status).toBe(404);
+});
+
+test("sans mot de passe configuré, tout accès propriétaire est refusé", async () => {
+	const body = JSON.stringify({ password: "" });
+	const request = new Request(`${ORIGIN}/api/session`, { method: "POST", body, headers: { Origin: ORIGIN, "Content-Length": String(body.length) } });
+	const response = await worker.fetch(request, { ...env, ROOM_PASSWORD: undefined });
+	expect(response.status).toBe(503);
+});
+
+test("la consommation d'une partie ne dépend pas du nombre de réponses", async () => {
+	const PLAYERS = 30;
+	const questions = Array.from({ length: 10 }, (_, index) => ({ question: `Q${index}`, duration: 60, answers: ["a", "b"], correct: 0 }));
+	const room = await openRoom({ title: "Mesure", questions });
+	const used = { rows: 0, messages: 0, alarms: 0 };
+	await runInDurableObject(room.stub, (_, { storage }) => {
+		const put = storage.kv.put.bind(storage.kv);
+		const setAlarm = storage.setAlarm.bind(storage);
+		vi.spyOn(storage.kv, "put").mockImplementation((...parameters) => {
+			used.rows++;
+			return put(...parameters);
+		});
+		vi.spyOn(storage, "setAlarm").mockImplementation(at => {
+			used.rows++;
+			return setAlarm(at);
+		});
+	});
+	const say = (peer, message) => {
+		used.messages++;
+		peer.send(message);
+	};
+	const host = await connect(room.pin, { t: "host", token: room.token });
+	const players = [];
+	for (let number = 1; number <= PLAYERS; number++) {
+		players.push(await join(room.pin, number));
+	}
+	used.messages += PLAYERS + 1;
+	await host.until(peer => peer.view?.players.length === PLAYERS);
+	const joining = used.rows;
+	const step = async phase => {
+		say(host, { t: "next", phase: host.view.phase, index: host.view.index });
+		await host.until(peer => peer.view.phase === phase);
+	};
+	for (let index = 0; index < questions.length; index++) {
+		await step("ready");
+		await runInDurableObject(room.stub, instance => {
+			instance.game.deadline = Date.now();
+		});
+		await runDurableObjectAlarm(room.stub);
+		used.alarms++;
+		await host.until(peer => peer.view.phase === "question");
+		players.forEach(player => say(player, { t: "answer", index, choices: [0] }));
+		await host.until(peer => peer.view.phase === "reveal");
+		await step(index === questions.length - 1 ? "end" : "scores");
+	}
+	const perQuestion = (used.rows - joining) / questions.length;
+	const requests = PLAYERS + 1 + used.messages / 20 + used.alarms;
+	console.log(JSON.stringify({ players: PLAYERS, questions: questions.length, rowsToJoin: joining, rowsPerQuestion: perQuestion, ...used, requests }));
+	expect(joining).toBeLessThanOrEqual(PLAYERS + 2);
+	expect(perQuestion).toBeLessThanOrEqual(8);
+}, 30000);

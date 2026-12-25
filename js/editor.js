@@ -2,7 +2,8 @@
 
 import { DEFAULT_OPTIONS } from "./game.js";
 import { attachFiles, embedImages, shrinkImage } from "./images.js";
-import { DEFAULT_DURATION, LIMITS, emptyQuestion, findProblems, missingImages, parseQuiz, serializeQuiz } from "./quiz.js";
+import { LIMITS } from "./limits.js";
+import { DEFAULT_DURATION, emptyQuestion, findProblems, missingImages, parseQuiz, serializeQuiz } from "./quiz.js";
 import { loadDraft, saveDraft } from "./store.js";
 import { download, h, plural, shape, toast } from "./ui.js";
 
@@ -38,7 +39,7 @@ export async function openEditor(root, { onStart }) {
 	const panel = h("section", { class: "question-panel", "aria-label": "Question sélectionnée" });
 	const problems = h("div", { class: "problems", role: "status" });
 	const missing = h("div", { class: "missing" });
-	const start = h("button", { class: "button primary big", onclick: () => launch() }, "Ouvrir la salle");
+	const start = h("button", { class: "button primary big", onclick: launch }, "Ouvrir la salle");
 	const filePicker = h("input", { type: "file", multiple: true, accept: ".json,application/json,image/*", class: "visually-hidden", id: "import", onchange: () => {
 		importFiles([...filePicker.files]);
 		filePicker.value = "";
@@ -149,7 +150,7 @@ export async function openEditor(root, { onStart }) {
 			return;
 		}
 		await flush();
-		onStart({ ...structuredClone(quiz), title: quiz.title.trim() || "Quiz sans titre" }, { ...options });
+		await onStart({ ...structuredClone(quiz), title: quiz.title.trim() || "Quiz sans titre" }, { ...options });
 	}
 
 	function renderAll() {

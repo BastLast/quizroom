@@ -1,9 +1,22 @@
 {
-  "name": "quizroom",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "start": "python3 -m http.server 8123 --bind 127.0.0.1",
-    "test": "node --test test/*.test.js"
-  }
+	"name": "quizroom",
+	"private": true,
+	"type": "module",
+	"engines": {
+		"node": "^22.19.0 || ^24.11.0 || >=26.0.0"
+	},
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"test": "node --test \"test/unit/*.test.js\" && vitest run",
+		"test:unit": "node --test \"test/unit/*.test.js\"",
+		"test:worker": "vitest run"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "2.2.3",
+		"@cloudflare/vitest-plugin": "1.13.2",
+		"cf": "1.4.0",
+		"vite": "8.4.6",
+		"vitest": "5.1.2"
+	}
 }

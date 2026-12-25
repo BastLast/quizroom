@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { emptyQuestion, findProblems, isDirectImage, missingImages, parseQuiz, serializeQuiz, shuffled } from "../js/quiz.js";
+import { emptyQuestion, findProblems, isDirectImage, missingImages, parseQuiz, serializeQuiz, shuffled } from "../../js/quiz.js";
 
 const simple = (extra = {}) => ({ questions: [{ question: "Q", answers: ["a", "b"], correct: 0, ...extra }] });
 
@@ -50,7 +50,7 @@ test("l'export se réimporte à l'identique", () => {
 
 test("une question vide n'est pas jouable, l'exemple fourni l'est", () => {
 	assert.ok(findProblems({ questions: [emptyQuestion()] }).length > 0);
-	const example = parseQuiz(JSON.parse(readFileSync(new URL("../examples/tour-du-monde.json", import.meta.url), "utf8")));
+	const example = parseQuiz(JSON.parse(readFileSync(new URL("../../public/examples/tour-du-monde.json", import.meta.url), "utf8")));
 	assert.deepEqual(findProblems(example), []);
 	assert.deepEqual(missingImages(example), ["drapeau.svg", "pyramides.svg"]);
 });
@@ -60,4 +60,12 @@ test("le mélange garde tous les éléments et l'original", () => {
 	assert.deepEqual(shuffled(list).sort(), list);
 	assert.deepEqual(shuffled(list, () => 0), [2, 3, 4, 5, 1]);
 	assert.deepEqual(list, [1, 2, 3, 4, 5]);
+});
+
+test("tronque les textes trop longs et refuse trop de questions", () => {
+	const [question] = parseQuiz(simple({ question: "x".repeat(1000), answers: ["y".repeat(1000), "b"] })).questions;
+	assert.equal(question.text.length, 300);
+	assert.equal(question.answers[0].text.length, 120);
+	const many = parseQuiz({ questions: Array.from({ length: 51 }, () => simple().questions[0]) });
+	assert.deepEqual(findProblems(many), ["50 questions au maximum."]);
 });

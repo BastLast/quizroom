@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { Game, MAX_PLAYERS, cleanName, computePoints } from "../js/game.js";
-import { parseQuiz } from "../js/quiz.js";
+import { Game, cleanName, computePoints } from "../../js/game.js";
+import { MAX_PLAYERS } from "../../js/limits.js";
+import { parseQuiz } from "../../js/quiz.js";
 
 const quiz = parseQuiz({
 	title: "Test",
@@ -162,4 +163,59 @@ test("le CSV échappe guillemets et formules", () => {
 	assert.ok(csv.includes("\"'=1+1\""));
 	assert.ok(csv.includes('"a""b"'));
 	assert.ok(csv.includes('"✓ b (0,0 s)"'));
+});
+
+test("l'état enregistré suffit à reprendre la partie", () => {
+	game.images.add("img0");
+	ask();
+	clock += 1000;
+	game.submit("A", [1]);
+	game.kick("B");
+	const saved = JSON.parse(JSON.stringify(game.snapshot()));
+	const back = Game.restore("Test", game.questions, saved, () => clock);
+	assert.equal(back.phase, "question");
+	assert.equal(back.join("B", "Bob").error, "kicked");
+	assert.equal(back.players.get("A").online, false);
+	back.join("A");
+	back.closeAnswers();
+	assert.equal(back.players.get("A").score, 950);
+	assert.deepEqual(back.snapshot().images, ["img0"]);
+});
+
+test("prochaine étape automatique : chrono, attente d'un joueur coupé, enchaînement", () => {
+	assert.equal(game.nextEventAt(), null);
+	game.advance();
+	assert.equal(game.nextEventAt(), clock + 4000);
+	game.advance();
+	const end = game.deadline + 400;
+	assert.equal(game.nextEventAt(), end);
+	game.disconnect("B");
+	assert.equal(game.nextEventAt(), end, "Ana n'a pas encore répondu");
+	game.deadline += 60_000;
+	game.submit("A", [1]);
+	assert.equal(game.nextEventAt(), clock + 10_000, "Bob a dix secondes pour revenir");
+	game.advance();
+	assert.equal(game.phase, "reveal");
+	assert.equal(game.nextEventAt(), null);
+	game.options.autoAdvance = true;
+	assert.equal(game.nextEventAt(), clock + 8000);
+	for (const phase of ["scores", "ready", "question", "reveal", "end"]) {
+		game.advance();
+		assert.equal(game.phase, phase);
+	}
+	assert.equal(game.nextEventAt(), null);
+});
+
+test("la vue de l'hôte cache les jetons, et la correction jusqu'à la fin", () => {
+	game = create();
+	game.join("jeton-secret", "Ana");
+	ask();
+	game.submit("jeton-secret", [1]);
+	const view = game.hostView();
+	assert.deepEqual(view.players[0].choices, [1]);
+	assert.ok(view.question.answers.every(answer => answer.correct === false));
+	assert.equal(view.question.explanation, "");
+	game.closeAnswers();
+	assert.equal(game.hostView().question.answers[1].correct, true);
+	assert.ok(!JSON.stringify([view, game.hostView()]).includes("jeton-secret"));
 });

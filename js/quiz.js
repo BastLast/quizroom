@@ -1,6 +1,7 @@
 // Format des quiz : lecture, vérification et écriture du JSON. Aucun accès au DOM ici.
 
-export const LIMITS = { minAnswers: 2, maxAnswers: 6, minDuration: 5, maxDuration: 300, maxPoints: 10000 };
+import { LIMITS } from "./limits.js";
+
 export const DEFAULT_DURATION = 20;
 export const DEFAULT_POINTS = 1000;
 
@@ -14,7 +15,7 @@ function readNumber(value, fallback, min, max) {
 	return Number.isFinite(number) ? clamp(Math.round(number), min, max) : fallback;
 }
 
-const readText = value => (typeof value === "string" || typeof value === "number" ? String(value).trim() : "");
+const readText = (value, maxLength) => (typeof value === "string" || typeof value === "number" ? String(value).trim().slice(0, maxLength) : "");
 
 /** Une image utilisable telle quelle : intégrée au JSON ou servie en HTTPS. */
 export function isDirectImage(src) {
@@ -47,8 +48,8 @@ function readAnswers(raw) {
 	// « correct » accepte un numéro de réponse (à partir de 0) ou une liste de numéros.
 	const marked = new Set([raw.correct ?? []].flat().map(Number));
 	return list.map((answer, index) => (answer !== null && typeof answer === "object"
-		? { text: readText(answer.text), correct: answer.correct === true || marked.has(index) }
-		: { text: readText(answer), correct: marked.has(index) }));
+		? { text: readText(answer.text, LIMITS.answerLength), correct: answer.correct === true || marked.has(index) }
+		: { text: readText(answer, LIMITS.answerLength), correct: marked.has(index) }));
 }
 
 /**
@@ -67,18 +68,18 @@ export function parseQuiz(data) {
 		const image = readText(raw.image);
 		const answers = readAnswers(raw);
 		return {
-			text: readText(raw.question ?? raw.text),
+			text: readText(raw.question ?? raw.text, LIMITS.questionLength),
 			image: isDirectImage(image) ? image : null,
 			missingImage: image && !isDirectImage(image) ? image : null,
 			duration: readNumber(raw.duration ?? raw.time, duration, LIMITS.minDuration, LIMITS.maxDuration),
 			points: readNumber(raw.points, points, 0, LIMITS.maxPoints),
-			explanation: readText(raw.explanation),
+			explanation: readText(raw.explanation, LIMITS.explanationLength),
 			// Plusieurs bonnes réponses à choix unique rendraient la question ingagnable.
 			multiple: raw.multiple === true || answers.filter(answer => answer.correct).length > 1,
 			answers
 		};
 	});
-	return { title: readText(source.title) || "Quiz sans titre", questions };
+	return { title: readText(source.title, LIMITS.titleLength) || "Quiz sans titre", questions };
 }
 
 /** Liste les problèmes qui empêchent de lancer la partie, en clair. */
@@ -86,6 +87,9 @@ export function findProblems(quiz) {
 	const problems = [];
 	if (quiz.questions.length === 0) {
 		problems.push("Ajoute au moins une question.");
+	}
+	if (quiz.questions.length > LIMITS.maxQuestions) {
+		problems.push(`${LIMITS.maxQuestions} questions au maximum.`);
 	}
 	quiz.questions.forEach((question, index) => {
 		const label = `Question ${index + 1}`;

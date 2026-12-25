@@ -1,6 +1,7 @@
 // Écran du joueur : affiche la vue envoyée par l'hôte et lui renvoie les réponses.
 
-import { MAX_NAME_LENGTH, cleanName } from "./game.js";
+import { cleanName } from "./game.js";
+import { MAX_NAME_LENGTH } from "./limits.js";
 import { Link } from "./net.js";
 import { isDirectImage } from "./quiz.js";
 import { countdown, formatNumber, h, keepAwake, ordinal, plural, shape, toast } from "./ui.js";
@@ -13,9 +14,12 @@ const REFUSALS = {
 	replaced: "Tu as rejoint cette salle depuis un autre onglet.",
 	closed: "L'animateur a fermé la salle.",
 	"unknown-room": "Aucune salle ouverte avec ce code. Vérifie-le auprès de l'animateur.",
-	unreachable: "Connexion impossible. Ton réseau bloque peut-être les liaisons directes : essaie en 4G ou 5G."
+	expired: "La salle est fermée : plus personne n'y jouait.",
+	busy: "Trop de connexions depuis ton réseau. Réessaie dans une minute.",
+	abuse: "Trop de messages envoyés, la salle a coupé la liaison.",
+	unreachable: "Connexion impossible. Vérifie ton réseau et réessaie."
 };
-const FINAL = new Set(["kicked", "closed", "replaced"]);
+const FINAL = new Set(["kicked", "closed", "expired", "replaced", "abuse"]);
 
 const read = key => {
 	try {
@@ -106,7 +110,7 @@ export function openPlayer(root, pin) {
 	function connect(name) {
 		show(h("div", { class: "player-center", role: "status" }, h("div", { class: "spinner" }), h("p", {}, "Connexion à la salle…")));
 		link = new Link(pin, {
-			hello: { token, name },
+			hello: { t: "hello", token, name },
 			onMessage: receive,
 			onStatus: status => (status === "reconnecting" ? showReconnecting() : refuse(status))
 		});

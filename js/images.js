@@ -1,9 +1,10 @@
 // Les images sont réduites à l'import pour arriver vite sur les téléphones.
 
+import { MAX_IMAGE_CHARS } from "./limits.js";
 import { baseName, isDirectImage } from "./quiz.js";
 
-const MAX_SIDE = 1280;
-const MAX_GIF_BYTES = 1_500_000;
+// Du plus net au plus léger : on s'arrête à la première taille acceptée par le serveur.
+const SIDES = [1280, 960, 640, 400];
 
 function readAsDataUrl(blob) {
 	return new Promise((resolve, reject) => {
@@ -16,7 +17,7 @@ function readAsDataUrl(blob) {
 
 export async function shrinkImage(blob) {
 	// Redessiner un GIF supprimerait l'animation.
-	if (blob.type === "image/gif" && blob.size <= MAX_GIF_BYTES) {
+	if (blob.type === "image/gif" && blob.size * 1.4 < MAX_IMAGE_CHARS) {
 		return readAsDataUrl(blob);
 	}
 	const url = URL.createObjectURL(blob);
@@ -34,9 +35,19 @@ async function redraw(url) {
 	image.crossOrigin = "anonymous";
 	image.src = url;
 	await image.decode();
+	for (const side of SIDES) {
+		const src = encode(image, side);
+		if (src.length <= MAX_IMAGE_CHARS) {
+			return src;
+		}
+	}
+	throw new Error("Image trop lourde.");
+}
+
+function encode(image, maxSide) {
 	const width = image.naturalWidth || 800;
 	const height = image.naturalHeight || 600;
-	const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
+	const scale = Math.min(1, maxSide / Math.max(width, height));
 	const canvas = document.createElement("canvas");
 	canvas.width = Math.max(1, Math.round(width * scale));
 	canvas.height = Math.max(1, Math.round(height * scale));

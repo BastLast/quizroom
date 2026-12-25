@@ -1,12 +1,14 @@
-// Règles de la partie. L'hôte est la seule autorité : il chronomètre, corrige et compte les points.
+// Règles de la partie, sans réseau ni stockage. Le serveur est la seule autorité : il chronomètre, corrige et compte les points.
 
+import { MAX_NAME_LENGTH, MAX_PLAYERS } from "./limits.js";
 import { shuffled } from "./quiz.js";
 
 export const READY_MS = 4000;
-export const MAX_NAME_LENGTH = 20;
-export const MAX_PLAYERS = 100;
 // Un joueur coupé a ce délai pour revenir avant que la question se ferme sans lui.
 export const RETURN_MS = 10000;
+
+const AUTO_REVEAL_MS = 8000;
+const AUTO_SCORES_MS = 6000;
 
 // Une réponse partie juste avant la fin a le temps d'arriver.
 const GRACE_MS = 400;
@@ -46,6 +48,11 @@ export class Game {
 		this.phase = "lobby";
 		this.index = -1;
 		this.deadline = 0;
+		this.startedAt = 0;
+		this.enteredAt = 0;
+		this.nextId = 1;
+		// Images déjà reçues : une image absente n'est pas annoncée aux joueurs.
+		this.images = new Set();
 		this.locked = false;
 		this.players = new Map();
 		this.banned = new Set();
@@ -79,7 +86,7 @@ export class Game {
 		if (this.players.size >= MAX_PLAYERS) {
 			return { error: "full" };
 		}
-		const player = { token, name: this.uniqueName(name), score: 0, streak: 0, online: true, lostAt: 0, answers: [] };
+		const player = { id: this.nextId++, token, name: this.uniqueName(name), score: 0, streak: 0, online: true, lostAt: 0, answers: [] };
 		this.players.set(token, player);
 		return { player };
 	}
@@ -107,15 +114,79 @@ export class Game {
 		this.players.delete(token);
 	}
 
+	enter(phase) {
+		this.phase = phase;
+		this.enteredAt = this.now();
+	}
+
+	/** Étape suivante, demandée par l'hôte ou par l'enchaînement automatique. */
+	advance() {
+		if (this.phase === "ready") {
+			this.openAnswers();
+		}
+		else if (this.phase === "question") {
+			this.closeAnswers();
+		}
+		else if (this.phase === "reveal" && !this.isLast) {
+			this.showScores();
+		}
+		else if (this.phase === "reveal" || (this.phase === "scores" && this.isLast)) {
+			this.finish();
+		}
+		else if (this.phase !== "end") {
+			this.nextQuestion();
+		}
+	}
+
+	/** Heure de la prochaine étape automatique, ou null si la partie attend quelqu'un. */
+	nextEventAt() {
+		if (this.phase === "ready") {
+			return this.deadline;
+		}
+		if (this.phase === "question") {
+			const missing = [...this.players.values()].filter(player => !player.answers[this.index]);
+			const end = this.deadline + GRACE_MS;
+			const isWaitingForReturns = missing.length > 0 && missing.length < this.players.size && missing.every(player => !player.online);
+			return isWaitingForReturns ? Math.min(end, Math.max(...missing.map(player => player.lostAt + RETURN_MS), this.now())) : end;
+		}
+		if (this.options.autoAdvance && this.phase === "reveal") {
+			return this.enteredAt + AUTO_REVEAL_MS;
+		}
+		if (this.options.autoAdvance && this.phase === "scores") {
+			return this.enteredAt + AUTO_SCORES_MS;
+		}
+		return null;
+	}
+
+	/** État à enregistrer, sans les questions qui ne changent pas pendant la partie. */
+	snapshot() {
+		const { phase, index, deadline, startedAt, enteredAt, nextId, locked, options } = this;
+		return {
+			phase, index, deadline, startedAt, enteredAt, nextId, locked, options,
+			images: [...this.images],
+			banned: [...this.banned],
+			players: [...this.players.values()].map(({ online, ...player }) => player)
+		};
+	}
+
+	static restore(title, questions, { players, banned, images, ...state }, now = Date.now) {
+		const game = Object.assign(new Game({ title, questions }, {}, now), state);
+		game.questions = questions;
+		game.images = new Set(images);
+		game.banned = new Set(banned);
+		game.players = new Map(players.map(player => [player.token, { ...player, online: false }]));
+		return game;
+	}
+
 	nextQuestion() {
 		this.index++;
-		this.phase = "ready";
+		this.enter("ready");
 		this.deadline = this.now() + READY_MS;
 	}
 
 	openAnswers() {
-		this.phase = "question";
-		this.startedAt = this.now();
+		this.enter("question");
+		this.startedAt = this.enteredAt;
 		this.deadline = this.startedAt + this.question.duration * 1000;
 	}
 
@@ -144,7 +215,7 @@ export class Game {
 	closeAnswers() {
 		const { question } = this;
 		const correct = this.correctChoices().join();
-		this.phase = "reveal";
+		this.enter("reveal");
 		for (const player of this.players.values()) {
 			const answer = player.answers[this.index];
 			if (answer && answer.choices.join() === correct) {
@@ -160,11 +231,11 @@ export class Game {
 	}
 
 	showScores() {
-		this.phase = "scores";
+		this.enter("scores");
 	}
 
 	finish() {
-		this.phase = "end";
+		this.enter("end");
 	}
 
 	/** Nouvelle partie avec les mêmes joueurs, remis à zéro. */
@@ -172,8 +243,10 @@ export class Game {
 		const next = new Game(quiz, this.options, this.now);
 		next.locked = this.locked;
 		next.banned = this.banned;
-		for (const { token, name, online } of this.players.values()) {
-			next.players.set(token, { token, name, score: 0, streak: 0, online, lostAt: 0, answers: [] });
+		next.images = this.images;
+		next.nextId = this.nextId;
+		for (const { id, token, name, online } of this.players.values()) {
+			next.players.set(token, { id, token, name, score: 0, streak: 0, online, lostAt: 0, answers: [] });
 		}
 		return next;
 	}
@@ -227,7 +300,7 @@ export class Game {
 		const { question } = this;
 		const showText = this.options.textOnPhones;
 		view.text = showText ? question.text : "";
-		view.hasImage = showText && Boolean(question.image);
+		view.hasImage = showText && this.images.has(question.image);
 		view.remaining = Math.max(0, this.deadline - this.now());
 		if (this.phase === "ready") {
 			view.duration = READY_MS;
@@ -245,6 +318,48 @@ export class Game {
 			view.streak = player.streak;
 			view.explanation = question.explanation;
 			view.ahead = place > 0 ? { name: ranking[place - 1].player.name, gap: ranking[place - 1].player.score - player.score } : null;
+		}
+		return view;
+	}
+
+	/** Ce que l'hôte affiche. Les joueurs y sont désignés par un numéro, jamais par leur jeton. */
+	hostView() {
+		const isPlaying = !["lobby", "end"].includes(this.phase);
+		const isOver = !["ready", "question"].includes(this.phase);
+		const ranks = new Map(this.ranking().map(({ player, rank }) => [player, rank]));
+		const view = {
+			phase: this.phase,
+			title: this.title,
+			index: this.index,
+			total: this.questions.length,
+			locked: this.locked,
+			options: this.options,
+			missingImages: this.questions.map(question => question.image).filter(image => image && !this.images.has(image)),
+			players: [...this.players.values()].map(player => {
+				const answer = isPlaying ? player.answers[this.index] : null;
+				return {
+					id: player.id,
+					name: player.name,
+					online: player.online,
+					score: player.score,
+					rank: ranks.get(player),
+					choices: answer?.choices ?? null,
+					ok: Boolean(answer?.ok),
+					gained: answer?.gained ?? 0
+				};
+			})
+		};
+		if (isPlaying) {
+			const { question } = this;
+			view.remaining = Math.max(0, this.deadline - this.now());
+			view.duration = this.phase === "ready" ? READY_MS : question.duration * 1000;
+			view.question = {
+				text: question.text,
+				multiple: question.multiple,
+				hasImage: this.images.has(question.image),
+				explanation: isOver ? question.explanation : "",
+				answers: question.answers.map(answer => ({ text: answer.text, correct: isOver && answer.correct }))
+			};
 		}
 		return view;
 	}

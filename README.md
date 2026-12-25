@@ -1,0 +1,88 @@
+# Quizroom
+
+Des quiz en direct : l'animateur ouvre une salle, chacun répond depuis son téléphone, le classement tombe après chaque question.
+
+- **Animer** : ouvrir le site, « Créer une salle », donner le mot de passe, préparer ou importer un quiz, ouvrir la salle.
+- **Jouer** : entrer le code à 6 chiffres, ou scanner le QR code. Aucun compte, aucun mot de passe.
+
+## Format d'un quiz
+
+Importe le JSON et ses images ensemble, par sélection multiple ou glisser-déposer. L'export produit un seul fichier, images comprises.
+
+```json
+{
+	"title": "Petit tour du monde",
+	"duration": 20,
+	"points": 1000,
+	"questions": [
+		{
+			"question": "Quel pays a ce drapeau ?",
+			"image": "drapeau.svg",
+			"answers": ["Le Japon", "Le Bangladesh", "Les Palaos"],
+			"correct": 0,
+			"explanation": "Le disque rouge représente le soleil."
+		},
+		{
+			"question": "Lesquels touchent la France ?",
+			"duration": 30,
+			"answers": [
+				{ "text": "L'Espagne", "correct": true },
+				{ "text": "Le Portugal" },
+				{ "text": "La Suisse", "correct": true }
+			]
+		}
+	]
+}
+```
+
+- `duration` (5 à 300 secondes) et `points` se règlent pour tout le quiz ou par question.
+- `correct` : numéro de la bonne réponse **à partir de 0**, ou liste de numéros. Avec plusieurs bonnes réponses, il faut toutes les cocher.
+- `image` : nom d'un fichier importé en même temps, adresse `https://` ou image intégrée en `data:`.
+- De 2 à 6 réponses par question, 50 questions au maximum.
+
+Un exemple complet se trouve dans [`public/examples`](public/examples).
+
+## Fonctionnement
+
+Tout tourne sur Cloudflare, dans l'offre gratuite :
+
+- les pages sont des fichiers statiques, servis sans consommer le quota du Worker ;
+- [`worker/index.js`](worker/index.js) répond sous `/api/` : mot de passe, création d'une salle, connexion ;
+- [`worker/room.js`](worker/room.js) est un Durable Object par salle. Il chronomètre, corrige et compte les points. La partie continue si l'animateur recharge sa page ou s'en va, et il la reprend depuis le même navigateur ;
+- [`js/game.js`](js/game.js) contient les règles, sans réseau ni stockage.
+
+Les scores et les pseudos sont effacés avec la salle : à sa fermeture, après une heure sans activité, ou quatre heures après son ouverture.
+
+## Garde-fous
+
+Le quota gratuit est commun à tous les projets du compte Cloudflare. Les plafonds sont dans [`js/limits.js`](js/limits.js) : 30 salles par jour, 60 joueurs par salle, taille des images et du quiz, débit de messages par connexion. Les limites par adresse IP (100 requêtes et 5 essais de mot de passe par minute) sont dans [`cloudflare.config.ts`](cloudflare.config.ts).
+
+Une partie de 30 joueurs et 10 questions, mesurée par les tests, consomme environ 60 requêtes et 90 lignes écrites pour les Durable Objects, hors création, images et battements de connexion. L'offre gratuite en permet 100 000 de chaque par jour.
+
+Ces limites freinent les abus sans les rendre impossibles. Elles sont approximatives, comptées par centre de données, et une requête refusée compte quand même dans les 100 000 requêtes quotidiennes du Worker. Une attaque massive pourrait donc épuiser le quota jusqu'à minuit UTC.
+
+## Développement
+
+```bash
+npm ci
+cp .dev.vars.example .dev.vars
+npm run dev
+```
+
+Le mot de passe local est celui de `.dev.vars`, ignoré par git. `npm test` lance les tests des règles, puis ceux du serveur dans le runtime Workers.
+
+## Déploiement
+
+GitHub Actions teste chaque pull request, et déploie `main` quand les tests passent. Le dépôt a besoin de deux secrets : `CLOUDFLARE_API_TOKEN` et `CLOUDFLARE_ACCOUNT_ID`.
+
+Le mot de passe de l'animateur est un secret du Worker. Tant qu'il manque, personne ne peut ouvrir de salle. Pour le définir ou le changer, la commande suivante le demande sans l'afficher :
+
+```bash
+npx cf workers secrets update ROOM_PASSWORD --worker quizroom
+```
+
+Choisis-le long. Le changer ferme toutes les sessions d'animateur, y compris celles retenues sur un appareil ; les parties en cours continuent.
+
+## Licences
+
+Le générateur de QR code dans `vendor/` est de Kazuhiko Arase, sous licence MIT.

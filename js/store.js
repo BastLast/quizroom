@@ -21,5 +21,31 @@ function run(mode, action) {
 	});
 }
 
+const HOSTED = "quizroom-hosted";
+
+/** Salle ouverte depuis ce navigateur : son jeton permet de reprendre l'animation après un rechargement. */
+export function loadHosted() {
+	try {
+		return JSON.parse(localStorage.getItem(HOSTED));
+	}
+	catch {
+		return null;
+	}
+}
+
+export function saveHosted(hosted) {
+	try {
+		if (hosted) {
+			localStorage.setItem(HOSTED, JSON.stringify(hosted));
+		}
+		else {
+			localStorage.removeItem(HOSTED);
+		}
+	}
+	catch {
+		// Stockage refusé : la salle marche, sans reprise possible.
+	}
+}
+
 export const loadDraft = () => run("readonly", store => store.get("draft")).catch(() => null);
 export const saveDraft = draft => run("readwrite", store => store.put(draft, "draft")).catch(() => null);

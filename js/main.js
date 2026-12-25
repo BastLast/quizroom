@@ -3,6 +3,7 @@
 import { h } from "./ui.js";
 import { openHost } from "./host.js";
 import { openPlayer } from "./player.js";
+import { loadHosted } from "./store.js";
 
 const app = document.querySelector("#app");
 let screen = null;
@@ -33,16 +34,12 @@ function openHome(root) {
 			pin,
 			error,
 			h("button", { class: "button primary big" }, "Rejoindre")),
-		h("p", { class: "home-host" }, "Tu animes ? ", h("a", { href: "#/host" }, "Créer une salle"))));
+		h("p", { class: "home-host" }, "Tu animes ? ", h("a", { href: "#/host" }, loadHosted() ? "Reprendre ta salle" : "Créer une salle"))));
 	return {};
 }
 
 function route() {
 	if (location.hash === currentHash) {
-		return;
-	}
-	if (screen?.canLeave && !screen.canLeave()) {
-		history.replaceState(null, "", currentHash);
 		return;
 	}
 	screen?.close?.();
@@ -61,9 +58,4 @@ function route() {
 }
 
 window.addEventListener("hashchange", route);
-window.addEventListener("beforeunload", event => {
-	if (screen?.isBusy?.()) {
-		event.preventDefault();
-	}
-});
 route();
