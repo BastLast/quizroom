@@ -4,6 +4,7 @@ import {
 	HELLO_TIMEOUT_MS, HOST_RATE, MAX_IMAGE_CHARS, MAX_MESSAGE_CHARS, MAX_ROOM_IMAGE_CHARS, MAX_SOCKETS, PLAYER_RATE, ROOM_IDLE_MS, ROOM_LIFETIME_MS
 } from "../js/limits.js";
 import { isDirectImage } from "../js/quiz.js";
+import { buildReport, reportToCsv } from "../js/report.js";
 import { isSame } from "./auth.js";
 
 const isToken = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
@@ -254,7 +255,10 @@ export class Room extends DurableObject {
 			await this.storeImage(message);
 		}
 		else if (message.t === "csv" && game.phase === "end") {
-			this.hosts.forEach(socket => this.send(socket, { t: "csv", text: game.toCsv() }));
+			this.hosts.forEach(socket => this.send(socket, { t: "csv", text: reportToCsv(buildReport(game)) }));
+		}
+		else if (message.t === "report" && game.phase === "end") {
+			this.hosts.forEach(socket => this.send(socket, { t: "report", report: buildReport(game) }));
 		}
 		else if (message.t === "close") {
 			await this.destroy("closed");

@@ -61,6 +61,8 @@ export class Game {
 		// Images déjà reçues : une image absente n'est pas annoncée aux joueurs.
 		this.images = new Set();
 		this.locked = false;
+		// Partie arrêtée avant la correction : la question en cours ne compte pas.
+		this.cutShort = false;
 		this.players = new Map();
 		this.banned = new Set();
 	}
@@ -94,9 +96,14 @@ export class Game {
 		if (this.players.size >= MAX_PLAYERS) {
 			return { error: "full" };
 		}
-		const player = { id: this.nextId++, token, name: this.uniqueName(name), avatar: cleanAvatar(avatar) ?? randomAvatar(), score: 0, streak: 0, online: true, lostAt: 0, answers: [] };
+		const player = { id: this.nextId++, token, name: this.uniqueName(name), avatar: cleanAvatar(avatar) ?? randomAvatar(), score: 0, streak: 0, online: true, lostAt: 0, since: this.firstQuestion(), answers: [] };
 		this.players.set(token, player);
 		return { player };
+	}
+
+	/** Première question à laquelle un joueur qui arrive maintenant peut répondre. */
+	firstQuestion() {
+		return ["ready", "question"].includes(this.phase) ? this.index : this.index + 1;
 	}
 
 	/** Change l'avatar, seulement avant le début de la partie. */
@@ -179,9 +186,9 @@ export class Game {
 
 	/** État à enregistrer, sans les questions qui ne changent pas pendant la partie. */
 	snapshot() {
-		const { phase, index, deadline, startedAt, enteredAt, nextId, locked, options } = this;
+		const { phase, index, deadline, startedAt, enteredAt, nextId, locked, cutShort, options } = this;
 		return {
-			phase, index, deadline, startedAt, enteredAt, nextId, locked, options,
+			phase, index, deadline, startedAt, enteredAt, nextId, locked, cutShort, options,
 			images: [...this.images],
 			banned: [...this.banned],
 			players: [...this.players.values()].map(({ online, ...player }) => player)
@@ -253,7 +260,13 @@ export class Game {
 		this.enter("scores");
 	}
 
+	/** Questions menées jusqu'à la correction. */
+	get playedCount() {
+		return this.index + (this.cutShort ? 0 : 1);
+	}
+
 	finish() {
+		this.cutShort = ["ready", "question"].includes(this.phase);
 		this.enter("end");
 	}
 
@@ -265,7 +278,7 @@ export class Game {
 		next.images = this.images;
 		next.nextId = this.nextId;
 		for (const { id, token, name, avatar, online } of this.players.values()) {
-			next.players.set(token, { id, token, name, avatar, score: 0, streak: 0, online, lostAt: 0, answers: [] });
+			next.players.set(token, { id, token, name, avatar, score: 0, streak: 0, online, lostAt: 0, since: 0, answers: [] });
 		}
 		return next;
 	}
@@ -427,25 +440,5 @@ export class Game {
 			};
 		}
 		return view;
-	}
-
-	/** Résultats au format CSV, lisibles dans un tableur français. */
-	toCsv() {
-		const cell = value => {
-			const text = String(value);
-			// Un pseudo commençant par « = » ne doit pas devenir une formule.
-			return `"${(/^[=+\-@\t]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
-		};
-		const header = ["Rang", "Joueur", "Score", ...this.questions.map((question, index) => `Q${index + 1} : ${question.text}`)];
-		const rows = this.ranking().map(({ player, rank }) => [
-			rank,
-			player.name,
-			player.score,
-			...this.questions.map((question, index) => {
-				const answer = player.answers[index];
-				return answer ? `${answer.ok ? "✓" : "✗"} ${answer.choices.map(choice => question.answers[choice].text).join(" + ")} (${(answer.elapsed / 1000).toFixed(1).replace(".", ",")} s)` : "";
-			})
-		]);
-		return `\uFEFF${[header, ...rows].map(row => row.map(cell).join(";")).join("\r\n")}`;
 	}
 }

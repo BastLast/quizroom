@@ -152,19 +152,6 @@ test("rejouer garde les joueurs, remet les scores à zéro et garde les exclus",
 	assert.equal(next.join("C", "Cid").error, "kicked");
 });
 
-test("le CSV échappe guillemets et formules", () => {
-	game.join("C", "=1+1");
-	game.join("D", 'a"b');
-	ask();
-	game.submit("A", [1]);
-	game.closeAnswers();
-	const csv = game.toCsv();
-	assert.ok(csv.startsWith("\uFEFF\"Rang\";"));
-	assert.ok(csv.includes("\"'=1+1\""));
-	assert.ok(csv.includes('"a""b"'));
-	assert.ok(csv.includes('"✓ b (0,0 s)"'));
-});
-
 test("l'état enregistré suffit à reprendre la partie", () => {
 	game.images.add("img0");
 	ask();

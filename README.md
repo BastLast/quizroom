@@ -49,6 +49,12 @@ Le réglage « Où suit-on la partie ? » se choisit avant d'ouvrir la salle :
 - **Sur un grand écran** : la télé ou le projecteur affiche l'écran de l'animateur, les téléphones servent surtout à répondre.
 - **Chacun son téléphone** : sans télé, chaque téléphone affiche les joueurs présents, la question et son image, le nombre de réponses reçues, la correction, le classement autour du joueur, puis le podium.
 
+## Bilan de la partie
+
+Après le podium, l'animateur ouvre « Bilan de la partie » : chiffres clés, récompenses à annoncer, tableau des joueurs avec le détail de leurs réponses, résultats de chaque question et vue d'ensemble. L'export CSV reprend ces chiffres.
+
+Seules les questions menées jusqu'à la correction comptent, et un joueur arrivé en cours n'est pas pénalisé pour les précédentes. Le bilan reste disponible, même après un rechargement, jusqu'à « Rejouer » ou la fermeture de la salle. Les joueurs ne le reçoivent pas.
+
 ## Fonctionnement
 
 Tout tourne sur Cloudflare, dans l'offre gratuite :
@@ -56,7 +62,7 @@ Tout tourne sur Cloudflare, dans l'offre gratuite :
 - les pages sont des fichiers statiques, servis sans consommer le quota du Worker ;
 - [`worker/index.js`](worker/index.js) répond sous `/api/` : mot de passe, création d'une salle, connexion ;
 - [`worker/room.js`](worker/room.js) est un Durable Object par salle. Il chronomètre, corrige et compte les points. La partie continue si l'animateur s'en va ;
-- [`js/game.js`](js/game.js) contient les règles, sans réseau ni stockage.
+- [`js/game.js`](js/game.js) contient les règles et [`js/report.js`](js/report.js) les calculs du bilan, sans réseau ni stockage.
 
 Les scores et les pseudos sont effacés avec la salle : à sa fermeture, après six heures sans activité, ou vingt-quatre heures après son ouverture.
 

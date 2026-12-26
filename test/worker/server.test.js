@@ -322,6 +322,34 @@ test("avec un grand écran, les joueurs ne reçoivent aucun message de suivi", a
 	}
 });
 
+test("bilan : à la fin, pour l'hôte seulement, après un sommeil et jusqu'à rejouer", async () => {
+	const { pin, token: hostToken, host, players: [ana], stub } = await startGame(1);
+	const reports = peer => peer.received.filter(message => message.t === "report");
+	host.send({ t: "report" });
+	await openQuestion({ host, stub });
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await host.until(peer => peer.view.phase === "reveal");
+	host.send({ t: "finish" });
+	await host.until(peer => peer.view.phase === "end");
+	expect(reports(host)).toEqual([]);
+	await evictDurableObject(stub);
+	const back = await connect(pin, { t: "host", token: hostToken });
+	await back.until(peer => peer.view?.phase === "end");
+	ana.send({ t: "report" });
+	back.send({ t: "report" });
+	await back.until(peer => reports(peer).length > 0);
+	const { report } = reports(back)[0];
+	expect(report.summary).toMatchObject({ players: 1, questions: 1, total: 2, success: 1 });
+	expect(JSON.stringify(report)).not.toMatch(/token|0000000/);
+	expect(reports(ana)).toEqual([]);
+	back.send({ t: "replay" });
+	await back.until(peer => peer.view.phase === "lobby");
+	back.send({ t: "report" });
+	back.send({ t: "lock", value: true });
+	await back.until(peer => peer.view.locked);
+	expect(reports(back)).toHaveLength(1);
+});
+
 test("exclusion, verrouillage et salle pleine", async () => {
 	const { pin, host, players: [ana] } = await startGame(2);
 	host.send({ t: "kick", id: host.view.players[0].id });

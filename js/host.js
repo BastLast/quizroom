@@ -6,6 +6,7 @@ import { MAX_IMAGE_CHARS } from "./limits.js";
 import { Link } from "./net.js";
 import { serializeQuiz } from "./quiz.js";
 import { crowdList, formatPin, invitation, podium } from "./pieces.js";
+import { renderReport } from "./report-view.js";
 import { loadDraft, loadHosted, saveHosted } from "./store.js";
 import { avatar, badge, countdown, download, formatNumber, h, keepAwake, plural, shape, toast } from "./ui.js";
 
@@ -29,6 +30,8 @@ export function openHost(root) {
 	let uploading = false;
 	// Images que ce navigateur n'a pas : la partie peut commencer sans elles.
 	let unavailable = new Set();
+	// Le bilan ouvert le reste après une reconnexion ; le podium revient à la partie suivante.
+	let isReportOpen = false;
 	// Parties de l'écran mises à jour à chaque réponse, sans tout redessiner.
 	let refreshLive = () => {};
 
@@ -177,6 +180,9 @@ export function openHost(root) {
 			image = message;
 			root.querySelector(".host-image")?.replaceChildren(picture());
 		}
+		else if (message.t === "report" && view?.phase === "end" && isReportOpen) {
+			showReport(message.report);
+		}
 		else if (message.t === "csv") {
 			download("quizroom-resultats.csv", message.text, "text/csv;charset=utf-8");
 		}
@@ -275,6 +281,21 @@ export function openHost(root) {
 		};
 		refreshLive();
 		root.querySelector("[data-next]")?.focus({ preventScroll: true });
+		isReportOpen &&= view.phase === "end";
+		if (isReportOpen) {
+			send({ t: "report" });
+		}
+	}
+
+	function showReport(report) {
+		root.querySelector(".host-end, .report").replaceWith(renderReport(report, {
+			onBack: () => {
+				isReportOpen = false;
+				render();
+			},
+			onExport: () => send({ t: "csv" })
+		}));
+		window.scrollTo(0, 0);
 	}
 
 	/** Le texte du bouton dit l'état quand il est actif, l'action sinon. */
@@ -446,10 +467,18 @@ export function openHost(root) {
 		return h("div", { class: "host-end" },
 			h("h1", {}, "Podium"),
 			podium(ranking()),
-			view.players.length > 3 ? rankingTable() : null,
 			h("div", { class: "row" },
-				h("button", { class: "button primary big", "data-next": true, onclick: () => send({ t: "replay" }) }, "Rejouer avec les mêmes joueurs"),
-				h("button", { class: "button big", onclick: () => send({ t: "csv" }) }, "Exporter les résultats (CSV)")));
+				h("button", { class: "button primary big", "data-next": true, onclick: () => {
+					isReportOpen = true;
+					send({ t: "report" });
+				} }, "Bilan de la partie"),
+				h("button", { class: "button big", onclick: () => {
+					if (confirm("Rejouer avec les mêmes joueurs ? Les scores et le bilan de cette partie seront effacés.")) {
+						send({ t: "replay" });
+					}
+				} }, "Rejouer"),
+				h("button", { class: "button big", onclick: () => send({ t: "csv" }) }, "Exporter (CSV)")),
+			view.players.length > 3 ? rankingTable() : null);
 	}
 
 	enter();
