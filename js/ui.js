@@ -34,14 +34,21 @@ const SHAPES = [
 	["losange", "M12 1.5 22.5 12 12 22.5 1.5 12z"]
 ];
 
-export function shape(index) {
+// « Aucune bonne réponse » : un cercle barré, hors de la série des formes.
+const NONE_SHAPE = ["cercle barré", "M12 1.5a10.5 10.5 0 1 0 0 21 10.5 10.5 0 0 0 0-21zM12 5a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM17.3 4.6 4.6 17.3l2.1 2.1L19.4 6.7z"];
+
+/** Repère d'une réponse, pour sa forme et sa couleur : son numéro, ou « none ». */
+export const keyOf = (answer, index) => (answer.isNone ? "none" : index);
+
+export function shape(key) {
+	const [label, drawing] = key === "none" ? NONE_SHAPE : SHAPES[key];
 	const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
 	svg.setAttribute("viewBox", "0 0 24 24");
 	svg.setAttribute("class", "shape");
 	svg.setAttribute("role", "img");
-	svg.setAttribute("aria-label", SHAPES[index][0]);
+	svg.setAttribute("aria-label", label);
 	const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-	path.setAttribute("d", SHAPES[index][1]);
+	path.setAttribute("d", drawing);
 	svg.append(path);
 	return svg;
 }
@@ -62,7 +69,7 @@ export function avatar(code, isDescribed = false) {
 	return svg;
 }
 
-export const badge = index => h("span", { class: `badge answer-${index}` }, shape(index));
+export const badge = key => h("span", { class: `badge answer-${key}` }, shape(key));
 
 export function toast(message, isError = false) {
 	document.querySelector(".toast")?.remove();

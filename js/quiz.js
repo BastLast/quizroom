@@ -4,6 +4,8 @@ import { LIMITS } from "./limits.js";
 
 export const DEFAULT_DURATION = 20;
 export const DEFAULT_POINTS = 1000;
+// Choix ajouté par la salle à toutes les questions quand le quiz le demande (`offerNone`).
+export const NONE_TEXT = "Aucune bonne réponse";
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -79,7 +81,7 @@ export function parseQuiz(data) {
 			answers
 		};
 	});
-	return { title: readText(source.title, LIMITS.titleLength) || "Quiz sans titre", questions };
+	return { title: readText(source.title, LIMITS.titleLength) || "Quiz sans titre", offerNone: source.offerNone === true, questions };
 }
 
 /** Liste les problèmes qui empêchent de lancer la partie, en clair. */
@@ -102,8 +104,8 @@ export function findProblems(quiz) {
 		if (question.answers.some(answer => !answer.text)) {
 			problems.push(`${label} : une réponse est vide.`);
 		}
-		if (!question.answers.some(answer => answer.correct)) {
-			problems.push(`${label} : aucune bonne réponse n'est cochée.`);
+		if (!quiz.offerNone && !question.answers.some(answer => answer.correct)) {
+			problems.push(`${label} : aucune bonne réponse n'est cochée. Si c'est voulu, coche « Toujours proposer “${NONE_TEXT}” » dans les réglages.`);
 		}
 	});
 	return problems;
@@ -117,6 +119,7 @@ export const baseName = path => path.split(/[\\/]/).pop().toLowerCase();
 export function serializeQuiz(quiz) {
 	return {
 		title: quiz.title,
+		...(quiz.offerNone ? { offerNone: true } : {}),
 		questions: quiz.questions.map(question => ({
 			question: question.text,
 			...(question.image || question.missingImage ? { image: question.image ?? question.missingImage } : {}),

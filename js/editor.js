@@ -3,9 +3,9 @@
 import { DEFAULT_OPTIONS } from "./game.js";
 import { attachFiles, embedImages, shrinkImage } from "./images.js";
 import { LIMITS } from "./limits.js";
-import { DEFAULT_DURATION, emptyQuestion, findProblems, missingImages, parseQuiz, serializeQuiz } from "./quiz.js";
+import { DEFAULT_DURATION, emptyQuestion, findProblems, missingImages, NONE_TEXT, parseQuiz, serializeQuiz } from "./quiz.js";
 import { loadDraft, saveDraft } from "./store.js";
-import { download, h, plural, shape, toast } from "./ui.js";
+import { badge, download, h, plural, toast } from "./ui.js";
 
 const EXAMPLE = "examples/tour-du-monde.json";
 
@@ -162,6 +162,7 @@ export async function openEditor(root, { onStart }) {
 
 	function renderAll() {
 		title.value = quiz.title;
+		offerNone.checked = Boolean(quiz.offerNone);
 		renderPanel();
 		changed();
 	}
@@ -238,6 +239,23 @@ export async function openEditor(root, { onStart }) {
 		}) });
 		// Une seule réponse à donner, mais plusieurs acceptées : c'est ce que laisse une correction en pleine partie.
 		const isLenient = !question.multiple && question.answers.filter(answer => answer.correct).length > 1;
+		const corrects = [];
+		const hasNone = () => !question.answers.some(answer => answer.correct);
+		// Se coche tout seul quand plus rien d'autre n'est coché, et inversement.
+		const none = h("input", { type: question.multiple || isLenient ? "checkbox" : "radio", name: "correct", onchange: () => {
+			question.answers.forEach((answer, index) => {
+				answer.correct = false;
+				corrects[index].checked = false;
+			});
+			showNone();
+			changed();
+		} });
+		const noneHint = h("p", { class: "none-hint", role: "status" });
+		const showNone = () => {
+			none.checked = hasNone();
+			noneHint.textContent = quiz.offerNone && hasNone() ? `Question sans bonne réponse : il faut choisir « ${NONE_TEXT} » pour marquer.` : "";
+		};
+		showNone();
 		const answers = question.answers.map((answer, index) => {
 			const input = h("input", { value: answer.text, maxlength: 120, placeholder: `Réponse ${index + 1}`, "aria-label": `Réponse ${index + 1}`, oninput: () => {
 				answer.text = input.value.trim();
@@ -250,10 +268,12 @@ export async function openEditor(root, { onStart }) {
 					});
 				}
 				answer.correct = correct.checked;
+				showNone();
 				changed();
 			} });
+			corrects.push(correct);
 			return h("li", {},
-				h("span", { class: `badge answer-${index}` }, shape(index)),
+				badge(index),
 				input,
 				h("label", { class: "correct" }, correct, "Bonne"),
 				h("button", {
@@ -310,12 +330,13 @@ export async function openEditor(root, { onStart }) {
 					} }, "Retirer l'image") : null)),
 			h("fieldset", {},
 				h("legend", {}, "Réponses"),
-				h("ul", { class: "answer-fields" }, answers),
+				h("ul", { class: "answer-fields" }, answers, quiz.offerNone ? h("li", { class: "none-field" }, badge("none"), h("span", {}, NONE_TEXT), h("label", { class: "correct" }, none, "Bonne")) : null),
+				noneHint,
 				h("div", { class: "row" },
 					h("button", { class: "button quiet", disabled: question.answers.length >= LIMITS.maxAnswers, onclick: () => {
 						question.answers.push({ text: "", correct: false });
 						restructure();
-						panel.querySelector(".answer-fields li:last-child input").focus();
+						[...panel.querySelectorAll(".answer-fields li:not(.none-field) > input")].at(-1).focus();
 					} }, "Ajouter une réponse"),
 					h("label", { class: "check" }, multiple, "Plusieurs bonnes réponses")),
 				isLenient ? h("p", { class: "muted" }, "Le joueur donne une seule réponse, et chacune des bonnes est acceptée.") : null),
@@ -331,6 +352,15 @@ export async function openEditor(root, { onStart }) {
 				} }, "Même durée partout")),
 			h("label", { class: "field" }, "Explication affichée après la réponse (facultatif)", explanation));
 	}
+
+	// Fait partie du quiz, pas de la partie : l'option suit le JSON.
+	const offerNone = h("input", { type: "checkbox", checked: Boolean(quiz.offerNone), onchange: () => {
+		quiz.offerNone = offerNone.checked;
+		renderPanel();
+		changed();
+	} });
+	const noneField = h("label", { class: "option" }, offerNone, h("span", {}, `Toujours proposer « ${NONE_TEXT} »`,
+		h("small", {}, "Ce choix s'ajoute à toutes les questions, et une question peut n'avoir aucune bonne réponse.")));
 
 	const optionFields = Object.entries(OPTION_LABELS).map(([key, [label, hint]]) => {
 		const input = h("input", { type: "checkbox", checked: options[key], onchange: () => {
@@ -378,6 +408,8 @@ export async function openEditor(root, { onStart }) {
 					h("button", { class: "link", onclick: loadExample }, "charge l'exemple"), ".")),
 			panel,
 			h("aside", { class: "launch" },
+				h("h2", {}, "Quiz"),
+				noneField,
 				h("h2", {}, "Partie"),
 				displayField,
 				optionFields,

@@ -423,6 +423,39 @@ test("correction après coup : par l'hôte seul, scores à jour partout, gardée
 	});
 });
 
+test("« Aucune bonne réponse » : ajoutée par le serveur, exclusive, corrigeable, gardée au réveil", async () => {
+	const questions = [{ question: "Piège", duration: 20, multiple: true, answers: ["a", "b"] }];
+	const { cookie } = await openRoom();
+	const refused = await call("/api/rooms", { method: "POST", body: { quiz: { questions } }, headers: { Cookie: cookie } });
+	expect(refused.status).toBe(400);
+
+	const room = await openRoom({ offerNone: true, questions });
+	const host = await connect(room.pin, { t: "host", token: room.token });
+	const [ana, bob] = [await join(room.pin, 1), await join(room.pin, 2)];
+	await host.until(peer => peer.view?.players.length === 2);
+	await openQuestion({ ...room, host });
+	await ana.until(peer => peer.view.phase === "question");
+	expect(ana.view.answers).toEqual(["a", "b", "Aucune bonne réponse"]);
+	expect(host.view.question.answers.some(answer => answer.correct)).toBe(false);
+	ana.send({ t: "answer", index: 0, choices: [0, 2] });
+	ana.send({ t: "answer", index: 0, choices: [2] });
+	await ana.until(peer => peer.view.choices);
+	expect(ana.view.choices).toEqual([2]);
+	await evictDurableObject(room.stub);
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	await bob.until(peer => peer.view.phase === "reveal");
+	await ana.until(peer => peer.view.phase === "reveal");
+	expect([ana.view.ok, bob.view.ok, bob.view.correct]).toEqual([true, false, [2]]);
+
+	host.send({ t: "fix", index: 0, correct: [0, 2] });
+	host.send({ t: "fix", index: 0, correct: [0] });
+	await bob.until(peer => peer.view.ok);
+	expect(ana.view.correct).toEqual([0]);
+	host.send({ t: "fix", index: 0, correct: [2] });
+	await ana.until(peer => peer.view.ok);
+	expect(bob.view.score).toBe(0);
+});
+
 test("enchaînement automatique : la salle attend l'animateur qui corrige, pas indéfiniment", async () => {
 	const { host, players: [ana], stub } = await startGame(1, { autoAdvance: true });
 	await openQuestion({ host, stub });

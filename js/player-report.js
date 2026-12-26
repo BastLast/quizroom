@@ -17,7 +17,7 @@ const myFigures = ({ rank, playerCount, score, answered, asked, correct, average
 const detail = (label, value, className) => h("div", {}, h("dt", {}, label), h("dd", { class: className }, value));
 
 function myQuestion({ text, explanation, answers, found, state, choices, elapsed, gained }, index, opened) {
-	const right = answers.filter(answer => answer.correct).map(answer => answer.text);
+	const right = answers.filter(answer => answer.correct).map(answer => (answer.isNone ? "Il n'y en avait pas" : answer.text));
 	const row = h("details", { open: opened.has(index), ontoggle: () => (row.open ? opened.add(index) : opened.delete(index)) },
 		h("summary", {}, mark(state), h("span", { class: "my-question" }, `${index + 1}. ${text || "Question en image"}`), h("strong", {}, state === "absent" ? "" : `+${formatNumber(gained)}`)),
 		h("dl", {},

@@ -1,7 +1,7 @@
 // Bilan de fin de partie sur l'écran de l'animateur, pensé pour un ordinateur.
 
 import { formatPercent, formatSeconds } from "./report.js";
-import { avatar, badge, formatNumber, h } from "./ui.js";
+import { avatar, badge, formatNumber, h, keyOf } from "./ui.js";
 
 const STATES = {
 	ok: ["✓", "juste"],
@@ -114,7 +114,7 @@ const questionCard = onFix => (question, index) => {
 			highlight ? h("span", { class: `highlight ${highlight}` }, HIGHLIGHTS[highlight]) : null),
 		h("p", {}, h("strong", {}, answered === 0 ? "Aucune réponse" : correct === 0 ? "Personne n'a trouvé" : `${correct} sur ${answered} ${correct > 1 ? "ont" : "a"} trouvé`), answered > 0 ? ` (${formatPercent(success)}), en ${formatSeconds(averageMs)} en moyenne` : ""),
 		h("ul", { class: "vote-list" }, question.answers.map((answer, choice) => h("li", { class: answer.correct ? "is-correct" : "" },
-			badge(choice),
+			badge(keyOf(answer, choice)),
 			h("span", { class: "vote-text" }, answer.text, answer.correct ? h("span", { class: "tick", role: "img", "aria-label": "Bonne réponse" }, " ✓") : null),
 			h("span", { class: "vote-track" }, h("span", { class: "vote-share", style: { transform: `scaleX(${answer.votes / votes})` } })),
 			h("strong", {}, String(answer.votes))))),

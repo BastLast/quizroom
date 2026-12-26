@@ -9,7 +9,7 @@ import { describeEffect, openFix } from "./fix-view.js";
 import { crowdList, formatPin, invitation, podium } from "./pieces.js";
 import { renderReport } from "./report-view.js";
 import { loadDraft, loadHosted, saveDraft, saveHosted } from "./store.js";
-import { avatar, badge, countdown, download, formatNumber, h, keepAwake, plural, shape, toast } from "./ui.js";
+import { avatar, badge, countdown, download, formatNumber, h, keepAwake, keyOf, plural, shape, toast } from "./ui.js";
 
 const ENDINGS = {
 	closed: "La salle est fermée.",
@@ -423,7 +423,7 @@ export function openHost(root) {
 		const number = h("span", { class: "ready-number" });
 		startTimer({ number });
 		return h("div", { class: "host-ready" }, view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null, number,
-			h("p", {}, view.question.multiple ? "Plusieurs réponses possibles" : "Une seule bonne réponse"));
+			h("p", {}, view.question.multiple ? "Plusieurs réponses possibles" : view.question.answers.at(-1).isNone ? "Une seule réponse à donner" : "Une seule bonne réponse"));
 	}
 
 	const answeredCount = () => view.players.filter(player => player.choices !== null).length;
@@ -440,7 +440,7 @@ export function openHost(root) {
 					? h("span", { class: "muted" }, player.online ? (showResult ? "pas de réponse" : "réfléchit…") : "déconnecté")
 					: hidden
 						? h("span", { class: "answered" }, "a répondu")
-						: h("span", { class: "live-choices" }, player.choices.map(badge));
+						: h("span", { class: "live-choices" }, player.choices.map(choice => badge(keyOf(view.question.answers[choice], choice))));
 				return h("li", { class: `${player.online ? "" : "offline"} ${showResult && hasAnswered ? (player.ok ? "ok" : "ko") : ""}` },
 					avatar(player.avatar),
 					h("span", { class: "live-name" }, player.name),
@@ -455,8 +455,8 @@ export function openHost(root) {
 		const bars = view.question.answers.map(() => h("div", { class: "vote-bar" }));
 		const counts = view.question.answers.map(() => h("strong", { class: "vote-count" }));
 		const grid = h("ul", { class: "host-answers" }, view.question.answers.map((answer, index) => h("li", {
-			class: `answer answer-${index} ${showResult ? (answer.correct ? "correct" : "wrong") : ""}`
-		}, bars[index], shape(index), h("span", {}, answer.text), showResult && answer.correct ? h("span", { class: "tick", role: "img", "aria-label": "Bonne réponse" }, "✓") : null, counts[index])));
+			class: `answer answer-${keyOf(answer, index)} ${showResult ? (answer.correct ? "correct" : "wrong") : ""}`
+		}, bars[index], shape(keyOf(answer, index)), h("span", {}, answer.text), showResult && answer.correct ? h("span", { class: "tick", role: "img", "aria-label": "Bonne réponse" }, "✓") : null, counts[index])));
 		return [grid, () => {
 			const visible = showResult || !view.options.hideChoices;
 			const total = Math.max(1, answeredCount());

@@ -1,6 +1,6 @@
 // Fenêtre de l'animateur pour changer la bonne réponse d'une question déjà jouée.
 
-import { badge, h, plural } from "./ui.js";
+import { badge, h, keyOf, plural } from "./ui.js";
 
 // La salle attend deux minutes un animateur silencieux : on se signale avant.
 const RENEW_MS = 45000;
@@ -76,8 +76,16 @@ export function openFix({ index, keepsWaiting, onReview, onPreview, onApply, onC
 		hint.textContent = multiple
 			? "Question à plusieurs réponses : il faut les avoir toutes trouvées pour marquer."
 			: "Si tu en coches plusieurs, chacune compte comme juste.";
-		boxes = answers.map(answer => h("input", { type: "checkbox", checked: answer.correct, onchange: check }));
-		body.replaceChildren(...answers.map((answer, choice) => h("label", {}, boxes[choice], badge(choice), h("span", {}, answer.text), h("small", {}, plural(answer.votes, "vote")))));
+		boxes = answers.map((answer, choice) => h("input", { type: "checkbox", checked: answer.correct, onchange: () => {
+			// « Aucune bonne réponse » exclut toutes les autres.
+			boxes.forEach((box, other) => {
+				if (boxes[choice].checked && other !== choice && (answer.isNone || answers[other].isNone)) {
+					box.checked = false;
+				}
+			});
+			check();
+		} }));
+		body.replaceChildren(...answers.map((answer, choice) => h("label", {}, boxes[choice], badge(keyOf(answer, choice)), h("span", {}, answer.text), h("small", {}, plural(answer.votes, "vote")))));
 		check();
 	}
 

@@ -67,7 +67,7 @@ function describeQuestion(question, index, players) {
 		averageMs: average(answered.map(({ result }) => result.elapsed)),
 		first: found.length > 0 ? { ...person(found[0].player), elapsed: found[0].result.elapsed } : null,
 		silent: given.filter(({ result }) => result.state === "none").map(({ player }) => player.name),
-		answers: question.answers.map(({ text, correct }, choice) => ({ text, correct, votes: answered.filter(({ result }) => result.choices.includes(choice)).length })),
+		answers: question.answers.map(({ text, correct, isNone }, choice) => ({ text, correct, ...(isNone ? { isNone } : {}), votes: answered.filter(({ result }) => result.choices.includes(choice)).length })),
 		highlight: null
 	};
 }
@@ -199,7 +199,7 @@ export function buildPlayerReport(game, token) {
 		questions: questions.map(({ text, answers, correct: found, asked: present }, index) => ({
 			text,
 			explanation: game.questions[index].explanation,
-			answers: answers.map(answer => ({ text: answer.text, correct: answer.correct })),
+			answers: answers.map(({ votes, ...answer }) => answer),
 			found: share(found, present),
 			...results[index]
 		})),

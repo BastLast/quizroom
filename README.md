@@ -38,7 +38,8 @@ Importe le JSON et ses images ensemble, par sélection multiple ou glisser-dépo
 - `duration` (5 à 300 secondes) et `points` se règlent pour tout le quiz ou par question.
 - `correct` : numéro de la bonne réponse **à partir de 0**, ou liste de numéros. Avec plusieurs bonnes réponses, il faut toutes les cocher.
 - `image` : nom d'un fichier importé en même temps, adresse `https://` ou image intégrée en `data:`.
-- De 2 à 6 réponses par question, 50 questions au maximum.
+- `offerNone` : à `true`, le choix « Aucune bonne réponse » s'ajoute en dernier à **toutes** les questions du quiz. Une question peut alors n'avoir aucune bonne réponse : il suffit de ne rien mettre dans `correct`. Sans cette ligne, chaque question doit en avoir une.
+- De 2 à 6 réponses par question, sans compter « Aucune bonne réponse », 50 questions au maximum.
 
 Un exemple complet se trouve dans [`public/examples`](public/examples).
 

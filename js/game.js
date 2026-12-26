@@ -2,7 +2,7 @@
 
 import { cleanAvatar, randomAvatar } from "./avatar.js";
 import { MAX_NAME_LENGTH, MAX_PLAYERS } from "./limits.js";
-import { shuffled } from "./quiz.js";
+import { NONE_TEXT, shuffled } from "./quiz.js";
 
 export const READY_MS = 4000;
 // Un joueur coupé a ce délai pour revenir avant que la question se ferme sans lui.
@@ -49,6 +49,12 @@ function rightChoices({ multiple, answers }) {
 	return multiple ? choices => choices.join() === right.join() : ([choice]) => right.includes(choice);
 }
 
+/** « Aucune bonne réponse » contredit toutes les autres : ce choix ne se mélange pas. */
+const isContradictory = ({ answers }, choices) => choices.length > 1 && choices.some(choice => answers[choice].isNone);
+
+/** Signale au navigateur le choix « Aucune bonne réponse », à dessiner à part. */
+const markNone = answer => (answer.isNone ? { isNone: true } : {});
+
 export class Game {
 	constructor(quiz, options = {}, now = Date.now) {
 		this.options = { ...DEFAULT_OPTIONS, ...options };
@@ -61,7 +67,10 @@ export class Game {
 		// La place d'origine permet de reporter une correction dans le quiz, même mélangé.
 		const questions = quiz.questions.map((question, source) => {
 			const answers = question.answers.map((answer, place) => ({ ...answer, source: place }));
-			return { ...question, source, answers: this.options.shuffleAnswers ? shuffled(answers) : answers };
+			const ordered = this.options.shuffleAnswers ? shuffled(answers) : answers;
+			// Présent partout et toujours en dernier : sa présence ne dit rien de la solution.
+			const none = quiz.offerNone ? [{ text: NONE_TEXT, correct: !answers.some(answer => answer.correct), isNone: true }] : [];
+			return { ...question, source, answers: [...ordered, ...none] };
 		});
 		this.questions = this.options.shuffleQuestions ? shuffled(questions) : questions;
 		this.phase = "lobby";
@@ -250,7 +259,7 @@ export class Game {
 			return false;
 		}
 		const unique = [...new Set(choices)].sort((a, b) => a - b);
-		if (unique.some(choice => !Number.isInteger(choice) || choice < 0 || choice >= count) || (!this.question.multiple && unique.length > 1)) {
+		if (unique.some(choice => !Number.isInteger(choice) || choice < 0 || choice >= count) || (!this.question.multiple && unique.length > 1) || isContradictory(this.question, unique)) {
 			return false;
 		}
 		player.answers[this.index] = { choices: unique, elapsed: this.now() - this.startedAt, ok: false, gained: 0 };
@@ -297,7 +306,8 @@ export class Game {
 		const count = this.questions[index]?.answers.length;
 		return this.canFix && Number.isInteger(index) && index >= 0 && index < this.playedCount
 			&& Array.isArray(correct) && correct.length > 0 && correct.length <= count && new Set(correct).size === correct.length
-			&& correct.every(choice => Number.isInteger(choice) && choice >= 0 && choice < count);
+			&& correct.every(choice => Number.isInteger(choice) && choice >= 0 && choice < count)
+			&& !isContradictory(this.questions[index], correct);
 	}
 
 	/** Combien de joueurs gagneraient ou perdraient des points, ou null si la demande n'est pas valable. */
@@ -342,7 +352,7 @@ export class Game {
 		return this.canFix ? this.questions.slice(0, this.playedCount).map(({ text, multiple, answers }, index) => ({
 			text,
 			multiple,
-			answers: answers.map((answer, choice) => ({ text: answer.text, correct: answer.correct, votes: this.tally(index)[choice] }))
+			answers: answers.map((answer, choice) => ({ text: answer.text, correct: answer.correct, votes: this.tally(index)[choice], ...markNone(answer) }))
 		})) : [];
 	}
 
@@ -352,7 +362,7 @@ export class Game {
 		return {
 			source,
 			text,
-			answers: answers.toSorted((a, b) => (a.source ?? 0) - (b.source ?? 0)).map(answer => ({ text: answer.text, correct: answer.correct }))
+			answers: answers.filter(answer => !answer.isNone).toSorted((a, b) => (a.source ?? 0) - (b.source ?? 0)).map(answer => ({ text: answer.text, correct: answer.correct }))
 		};
 	}
 
@@ -477,7 +487,10 @@ export class Game {
 		const answer = player.answers[this.index];
 		view.duration = question.duration * 1000;
 		view.multiple = question.multiple;
-		view.answers = question.answers.map(item => (showText ? item.text : ""));
+		view.answers = question.answers.map(item => (showText || item.isNone ? item.text : ""));
+		if (question.answers.at(-1).isNone) {
+			view.offersNone = true;
+		}
 		view.choices = answer?.choices ?? null;
 		if (this.phase !== "question") {
 			view.correct = this.correctChoices();
@@ -553,7 +566,7 @@ export class Game {
 				multiple: question.multiple,
 				image: this.images.has(question.image) ? question.image : null,
 				explanation: isOver ? question.explanation : "",
-				answers: question.answers.map(answer => ({ text: answer.text, correct: isOver && answer.correct }))
+				answers: question.answers.map(answer => ({ text: answer.text, correct: isOver && answer.correct, ...markNone(answer) }))
 			};
 		}
 		return view;

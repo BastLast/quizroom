@@ -62,10 +62,13 @@ input[type="checkbox"], input[type="radio"] { flex: none; width: 1.25rem; height
 .answer-3 { --answer: #ab4a0a; }
 .answer-4 { --answer: #6d3fb0; }
 .answer-5 { --answer: #4b5563; }
+/* « Aucune bonne réponse » : claire et sans couleur, pour ne pas passer pour une réponse du quiz. */
+.answer-none { --answer: #dde6e3; }
 .shape { flex: none; width: 1.6em; height: 1.6em; fill: currentColor; }
 .badge { display: inline-grid; flex: none; place-items: center; width: 2rem; height: 2rem; border-radius: 8px; background: var(--answer); color: #fff; }
 .badge .shape { width: 1.15rem; height: 1.15rem; }
 .answer { position: relative; display: flex; align-items: center; gap: .75rem; overflow: hidden; padding: .75rem 1rem; border: 0; border-radius: var(--radius); background: var(--answer); color: #fff; font-weight: 700; text-align: left; overflow-wrap: anywhere; }
+.badge.answer-none, .answer.answer-none { color: var(--ink); }
 
 /* Scène : accueil, hôte et joueur */
 .stage { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); background: var(--night); color: #fff; }
@@ -103,6 +106,7 @@ h1.player-question { font-size: clamp(1.25rem, 5.5vw, 1.9rem); overflow-wrap: an
 .player-status { font-weight: 600; color: #cfe0e0; }
 .player-answers { display: grid; flex: 1; grid-template-columns: 1fr; gap: .6rem; }
 .player-answers .answer { min-height: 60px; border: 4px solid transparent; font-size: 1.15rem; cursor: pointer; }
+.player-answers .answer-none { min-height: 52px; font-size: 1.05rem; }
 .player-answers:has(.only-shape) { grid-template-columns: 1fr 1fr; }
 .only-shape { justify-content: center; font-size: 2.5rem !important; }
 .player-answers .answer[aria-pressed="true"] { border-color: var(--lamp); }
@@ -202,10 +206,19 @@ h1.host-question { font-size: clamp(1.6rem, 3.4vw, 3.25rem); overflow-wrap: anyw
 .host-image img { max-height: 42vh; border-radius: var(--radius); }
 .host-answers { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin-top: auto; }
 .host-answers .answer { min-height: 76px; border: 4px solid transparent; font-size: clamp(1.1rem, 1.8vw, 1.7rem); }
+/* Au-delà de quatre réponses, l'image cède la place : tout doit tenir sur un écran projeté. */
+.board:has(.answer:nth-child(5)) .host-image img { max-height: 25vh; }
+.host-answers:has(.answer:nth-child(5)) .answer { min-height: 60px; padding-block: .5rem; }
 .host-answers .answer > * { position: relative; }
 .host-answers .vote-bar { position: absolute; inset: auto 0 0; height: 8px; background: #fff; transform: scaleX(0); transform-origin: left; transition: transform .25s; }
 .vote-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 .answer.correct { border-color: #fff; }
+.answer.answer-none { grid-column: 1 / -1; }
+.host-answers .answer.answer-none { min-height: 56px; }
+.host-answers .answer-none .vote-bar { background: var(--ink); }
+.answer.answer-none.wrong { color: #fff; }
+.answer.answer-none.correct { border-color: var(--lamp); }
+.answer.answer-none.wrong .vote-bar { background: #fff; }
 .answer.wrong { background: color-mix(in srgb, var(--answer) 45%, var(--night)); }
 .tick { font-size: 1.4em; line-height: 1; }
 .live { display: flex; flex-direction: column; gap: .75rem; padding: 1rem; border-radius: var(--radius); background: var(--night-2); }
@@ -370,6 +383,8 @@ h1.host-question { font-size: clamp(1.6rem, 3.4vw, 3.25rem); overflow-wrap: anyw
 .answer-fields li { display: flex; align-items: center; gap: .5rem; }
 .answer-fields li > input { flex: 1; min-width: 0; }
 .answer-fields .correct, .check { display: flex; align-items: center; gap: .4rem; min-height: 44px; cursor: pointer; }
+.none-field > span:not(.badge) { flex: 1; padding-left: .75rem; font-weight: 650; }
+.none-hint:not(:empty) { margin-bottom: .75rem; padding: .5rem .75rem; border-radius: 10px; background: #dde6e3; }
 .launch { position: sticky; top: 1.25rem; gap: 1rem; }
 .option { display: flex; gap: .6rem; font-weight: 600; cursor: pointer; }
 .option small { display: block; font-size: .875rem; font-weight: 400; color: var(--muted); }
@@ -411,6 +426,9 @@ h1.host-question { font-size: clamp(1.6rem, 3.4vw, 3.25rem); overflow-wrap: anyw
 	.player { gap: .75rem; }
 	.player-image img { max-height: 18vh; }
 	.player-answers .answer { min-height: 50px; padding-block: .4rem; }
+	.many:has(.answer-none) { gap: .4rem; }
+	.many:has(.answer-none) .answer { min-height: 44px; padding-block: .15rem; }
+	.player:has(.many .answer-none) .player-image img { max-height: 14vh; }
 }
 @media (prefers-reduced-motion: reduce) {
 	* { transition: none !important; }

@@ -8,7 +8,7 @@ import { crowdList, formatPin, invitation, podium } from "./pieces.js";
 import { isDirectImage } from "./quiz.js";
 import { renderPlayerReport } from "./player-report.js";
 import { loadSession, readItem, saveSession, writeItem } from "./store.js";
-import { avatar, countdown, formatNumber, h, keepAwake, ordinal, plural, shape } from "./ui.js";
+import { avatar, badge, countdown, formatNumber, h, keepAwake, ordinal, plural, shape } from "./ui.js";
 
 const REFUSALS = {
 	kicked: "L'animateur t'a retiré de la salle.",
@@ -215,6 +215,10 @@ export function openPlayer(root, pin) {
 		}
 	}
 
+	/** Repère de la forme et de la couleur ; « Aucune bonne réponse » est toujours la dernière. */
+	const isNone = index => Boolean(view.offersNone) && index === view.answers.length - 1;
+	const keyOf = index => (isNone(index) ? "none" : index);
+
 	const picture = () => (image.id === view.image ? h("img", { src: image.src, alt: "" }) : "");
 
 	const progressText = ({ answered, count }) => (answered < count ? `${answered} sur ${count} ${answered > 1 ? "ont" : "a"} répondu` : "Tout le monde a répondu");
@@ -420,8 +424,8 @@ export function openPlayer(root, pin) {
 		const done = view.choices !== null || pending !== null;
 		const status = h("p", { class: "player-status", role: "status" }, view.choices ? (view.progress ? progressText(view.progress) : "Réponse envoyée. Attends les autres.") : pending ? "Envoi…" : view.multiple ? "Plusieurs réponses possibles." : "Choisis une réponse.");
 		const buttons = view.answers.map((text, index) => h("button", {
-			class: `answer answer-${index} ${text ? "" : "only-shape"}`, "aria-pressed": String(picked.has(index)), disabled: done, onclick: () => pick(index)
-		}, shape(index), text ? h("span", {}, text) : null));
+			class: `answer answer-${keyOf(index)} ${text ? "" : "only-shape"}`, "aria-pressed": String(picked.has(index)), disabled: done, onclick: () => pick(index)
+		}, shape(keyOf(index)), text ? h("span", {}, text) : null));
 		const validate = view.multiple && !done ? h("button", { class: "button primary big", disabled: true, onclick: () => send() }, "Valider") : null;
 
 		function pick(index) {
@@ -429,6 +433,7 @@ export function openPlayer(root, pin) {
 				picked.clear();
 			}
 			if (!picked.delete(index)) {
+				[...picked].filter(other => isNone(index) || isNone(other)).forEach(other => picked.delete(other));
 				picked.add(index);
 			}
 			buttons.forEach((button, position) => button.setAttribute("aria-pressed", String(picked.has(position))));
@@ -472,12 +477,13 @@ export function openPlayer(root, pin) {
 	function renderResult() {
 		const answered = view.choices !== null;
 		const verdict = view.ok ? "Bonne réponse" : answered ? "Mauvaise réponse" : "Pas de réponse";
-		const right = view.correct.map(index => h("li", {}, h("span", { class: `badge answer-${index}` }, shape(index)), view.answers[index]));
+		const right = view.correct.map(index => h("li", {}, badge(keyOf(index)), view.answers[index]));
+		const hadNone = view.correct.some(isNone);
 		show(header(), corrections(), h("div", { class: `player-center result ${view.ok ? "result-ok" : "result-ko"}`, role: "status" },
 			h("h1", {}, verdict),
 			h("p", { class: "gain" }, `+${formatNumber(view.gained)}`),
 			view.streak > 1 && !view.phonesOnly ? h("p", {}, `${view.streak} bonnes réponses d'affilée`) : null,
-			view.ok && !view.phonesOnly ? null : [view.ok ? null : h("p", { class: "muted" }, view.correct.length === 1 ? "La bonne réponse" : view.multiple ? "Il fallait choisir" : "Les réponses acceptées"), h("ul", { class: "right-answers" }, right)],
+			hadNone ? h("p", {}, "Il n'y avait pas de bonne réponse.") : view.ok && !view.phonesOnly ? null : [view.ok ? null : h("p", { class: "muted" }, view.correct.length === 1 ? "La bonne réponse" : view.multiple ? "Il fallait choisir" : "Les réponses acceptées"), h("ul", { class: "right-answers" }, right)],
 			view.explanation ? h("p", { class: "explanation" }, view.explanation) : null,
 			view.phonesOnly ? h("p", { class: "place" }, foundText()) : h("p", { class: "place" }, `${ordinal(view.rank)} sur ${view.playerCount}`,
 				view.ahead?.gap > 0 ? `, à ${plural(view.ahead.gap, "point")} de ${view.ahead.name}` : "")));
