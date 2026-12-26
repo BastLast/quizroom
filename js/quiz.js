@@ -129,6 +129,31 @@ export function serializeQuiz(quiz) {
 	};
 }
 
+const isDistinct = list => new Set(list).size === list.length;
+
+/**
+ * Reporte dans un quiz les bonnes réponses corrigées pendant une partie.
+ * `source` est la place d'origine de la question ; si elle a bougé, on la cherche par son contenu.
+ * Renvoie false sans rien toucher si on ne la reconnaît pas à coup sûr.
+ */
+export function applyCorrection(quiz, { source, text, answers }) {
+	const texts = answers.map(answer => answer.text);
+	const isSameOrder = question => question.answers.every((answer, index) => answer.text === texts[index]);
+	const fits = question => question.text === text && question.answers.length === texts.length
+		&& (isSameOrder(question) || (isDistinct(texts) && question.answers.every(answer => texts.includes(answer.text))));
+	const inPlace = quiz.questions[source];
+	const matches = inPlace && fits(inPlace) ? [inPlace] : quiz.questions.filter(fits);
+	if (matches.length !== 1) {
+		return false;
+	}
+	const [question] = matches;
+	const inOrder = isSameOrder(question);
+	question.answers.forEach((answer, index) => {
+		answer.correct = answers[inOrder ? index : texts.indexOf(answer.text)].correct;
+	});
+	return true;
+}
+
 export function shuffled(list, random = Math.random) {
 	const copy = [...list];
 	for (let i = copy.length - 1; i > 0; i--) {

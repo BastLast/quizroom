@@ -236,13 +236,15 @@ export async function openEditor(root, { onStart }) {
 			}
 			restructure();
 		}) });
+		// Une seule réponse à donner, mais plusieurs acceptées : c'est ce que laisse une correction en pleine partie.
+		const isLenient = !question.multiple && question.answers.filter(answer => answer.correct).length > 1;
 		const answers = question.answers.map((answer, index) => {
 			const input = h("input", { value: answer.text, maxlength: 120, placeholder: `Réponse ${index + 1}`, "aria-label": `Réponse ${index + 1}`, oninput: () => {
 				answer.text = input.value.trim();
 				changed();
 			} });
-			const correct = h("input", { type: question.multiple ? "checkbox" : "radio", name: "correct", checked: answer.correct, onchange: () => {
-				if (!question.multiple) {
+			const correct = h("input", { type: question.multiple || isLenient ? "checkbox" : "radio", name: "correct", checked: answer.correct, onchange: () => {
+				if (!question.multiple && !isLenient) {
 					question.answers.forEach(item => {
 						item.correct = false;
 					});
@@ -315,7 +317,8 @@ export async function openEditor(root, { onStart }) {
 						restructure();
 						panel.querySelector(".answer-fields li:last-child input").focus();
 					} }, "Ajouter une réponse"),
-					h("label", { class: "check" }, multiple, "Plusieurs bonnes réponses"))),
+					h("label", { class: "check" }, multiple, "Plusieurs bonnes réponses")),
+				isLenient ? h("p", { class: "muted" }, "Le joueur donne une seule réponse, et chacune des bonnes est acceptée.") : null),
 			h("div", { class: "row fields" },
 				numberField("Durée (secondes)", "duration", LIMITS.minDuration, LIMITS.maxDuration, 5),
 				numberField("Points", "points", 0, LIMITS.maxPoints, 100),

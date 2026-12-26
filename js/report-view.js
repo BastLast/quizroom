@@ -105,7 +105,7 @@ function playerTable({ players, questions }) {
 	return h("div", { class: "table-scroll" }, h("table", { class: "player-table" }, h("thead", {}, h("tr", {}, heads)), body));
 }
 
-function questionCard(question, index) {
+const questionCard = onFix => (question, index) => {
 	const { success, correct, answered, averageMs, first, silent, highlight } = question;
 	const votes = Math.max(1, answered);
 	return h("li", { class: "question-card" },
@@ -119,14 +119,15 @@ function questionCard(question, index) {
 			h("span", { class: "vote-track" }, h("span", { class: "vote-share", style: { transform: `scaleX(${answer.votes / votes})` } })),
 			h("strong", {}, String(answer.votes))))),
 		first ? h("p", { class: "first" }, avatar(first.avatar), h("span", {}, h("strong", {}, first.name), ` a trouvé en premier, en ${formatSeconds(first.elapsed)}`)) : null,
-		silent.length > 0 ? h("p", { class: "muted" }, `Sans réponse (${silent.length}) : ${silent.join(", ")}`) : null);
-}
+		silent.length > 0 ? h("p", { class: "muted" }, `Sans réponse (${silent.length}) : ${silent.join(", ")}`) : null,
+		h("button", { class: "button quiet fix-button", "aria-label": `Corriger la réponse de la question ${index + 1}`, onclick: () => onFix(index) }, "Corriger la réponse"));
+};
 
 const resultGrid = ({ players, questions }) => h("div", { class: "table-scroll" }, h("table", { class: "result-grid" },
 	h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Joueur"), questions.map((question, index) => h("th", { scope: "col", title: question.text }, String(index + 1))))),
 	h("tbody", {}, players.map(player => h("tr", {}, h("th", { scope: "row" }, player.name), player.results.map(({ state }) => h("td", {}, mark(state))))))));
 
-export function renderReport(report, { onBack, onExport }) {
+export function renderReport(report, { onBack, onExport, onFix }) {
 	const { summary, awards, players, questions } = report;
 	const hasLateArrivals = players.some(player => player.results.some(({ state }) => state === "absent"));
 	const legend = Object.keys(STATES).filter(state => state !== "absent" || hasLateArrivals);
@@ -142,7 +143,7 @@ export function renderReport(report, { onBack, onExport }) {
 				keyFigures(summary),
 				awards.length > 0 ? section("Récompenses", "À annoncer à voix haute.", awardList(awards)) : null,
 				section("Joueurs", "Clique sur une colonne pour trier, sur un joueur pour voir ses réponses. La réussite porte sur les réponses données.", playerTable(report)),
-				section("Questions", null, h("ol", { class: "question-cards" }, questions.map(questionCard))),
+				section("Questions", null, h("ol", { class: "question-cards" }, questions.map(questionCard(onFix)))),
 				section("Vue d'ensemble", null, h("p", { class: "legend" }, legend.map(state => h("span", {}, mark(state), ` ${STATES[state][1]}`))), resultGrid(report))
 			]);
 }

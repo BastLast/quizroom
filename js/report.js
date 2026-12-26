@@ -59,6 +59,7 @@ function describeQuestion(question, index, players) {
 	const found = answered.filter(({ result }) => result.state === "ok").sort((a, b) => a.result.elapsed - b.result.elapsed);
 	return {
 		text: question.text,
+		multiple: question.multiple,
 		asked: given.filter(({ result }) => result.state !== "absent").length,
 		answered: answered.length,
 		correct: found.length,

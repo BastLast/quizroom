@@ -3,7 +3,7 @@ import { Game } from "../js/game.js";
 import {
 	HELLO_TIMEOUT_MS, HOST_RATE, MAX_IMAGE_CHARS, MAX_MESSAGE_CHARS, MAX_ROOM_IMAGE_CHARS, MAX_SOCKETS, PLAYER_RATE, ROOM_IDLE_MS, ROOM_LIFETIME_MS
 } from "../js/limits.js";
-import { isDirectImage } from "../js/quiz.js";
+import { applyCorrection, isDirectImage } from "../js/quiz.js";
 import { buildReport, reportToCsv } from "../js/report.js";
 import { isSame } from "./auth.js";
 
@@ -153,6 +153,8 @@ export class Room extends DurableObject {
 			return;
 		}
 		socket.serializeAttachment({ role: "host" });
+		// Il s'est présenté avec la réserve d'un inconnu, trop courte pour envoyer les images d'un long quiz.
+		this.budgets.delete(socket);
 		this.hosts.add(socket);
 		this.send(socket, { t: "view", view: this.game.hostView() });
 		this.sendImage([socket], image);
@@ -255,14 +257,51 @@ export class Room extends DurableObject {
 			await this.storeImage(message);
 		}
 		else if (message.t === "csv" && game.phase === "end") {
-			this.hosts.forEach(socket => this.send(socket, { t: "csv", text: reportToCsv(buildReport(game)) }));
+			this.tellHosts({ t: "csv", text: reportToCsv(buildReport(game)) });
 		}
 		else if (message.t === "report" && game.phase === "end") {
-			this.hosts.forEach(socket => this.send(socket, { t: "report", report: buildReport(game) }));
+			this.tellHosts({ t: "report", report: buildReport(game) });
+		}
+		else if (message.t === "review" || message.t === "review-end") {
+			await this.review(message.t === "review");
+		}
+		else if (message.t === "preview") {
+			const effect = game.previewFix(message.index, message.correct);
+			if (effect) {
+				this.tellHosts({ t: "preview", index: message.index, correct: message.correct, ...effect });
+			}
+		}
+		else if (message.t === "fix") {
+			await this.fix(message);
 		}
 		else if (message.t === "close") {
 			await this.destroy("closed");
 		}
+	}
+
+	/** L'animateur ouvre ou ferme la correction ; l'enchaînement automatique l'attend, dans une limite de temps. */
+	async review(isOpen) {
+		if (this.game.hold(isOpen)) {
+			await this.save(true);
+		}
+		if (isOpen && this.game.canFix) {
+			this.tellHosts({ t: "review", questions: this.game.fixable() });
+		}
+	}
+
+	/** Corrige une question déjà jouée, pour cette partie et pour « Rejouer ». */
+	async fix({ index, correct }) {
+		const { game } = this;
+		const effect = game.previewFix(index, correct);
+		if (!effect || !game.fix(index, correct)) {
+			return;
+		}
+		const question = game.original(index);
+		applyCorrection(this.room.quiz, question);
+		this.ctx.storage.kv.put("room", this.room);
+		this.ctx.storage.kv.put("questions", game.questions);
+		await this.change(() => game.hold(false));
+		this.tellHosts({ t: "fixed", index, ...effect, question });
 	}
 
 	async kick(id) {
@@ -413,6 +452,10 @@ export class Room extends DurableObject {
 		}
 	}
 
+	tellHosts(message) {
+		this.hosts.forEach(socket => this.send(socket, message));
+	}
+
 	refuse(socket, reason) {
 		this.send(socket, { t: "refused", reason });
 		try {
@@ -426,7 +469,7 @@ export class Room extends DurableObject {
 	refreshHosts() {
 		if (this.hosts.size > 0) {
 			const view = this.game.hostView();
-			this.hosts.forEach(socket => this.send(socket, { t: "view", view }));
+			this.tellHosts({ t: "view", view });
 		}
 	}
 

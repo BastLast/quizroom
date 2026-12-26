@@ -350,6 +350,79 @@ test("bilan : à la fin, pour l'hôte seulement, après un sommeil et jusqu'à r
 	expect(reports(back)).toHaveLength(1);
 });
 
+test("correction après coup : par l'hôte seul, scores à jour partout, gardée au réveil et en rejouant", async () => {
+	const { pin, token: hostToken, host, players: [ana, bob], stub } = await startGame(2, { speedBonus: false });
+	await openQuestion({ host, stub });
+	host.send({ t: "fix", index: 0, correct: [0] });
+	host.send({ t: "review" });
+	host.send({ t: "lock", value: true });
+	await host.until(peer => peer.view.locked);
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	await bob.until(peer => peer.view.phase === "reveal");
+	expect(ana.view).toMatchObject({ ok: true, score: 1000 });
+	expect(host.received.some(message => message.t === "review" || message.t === "fixed")).toBe(false);
+
+	ana.send({ t: "fix", index: 0, correct: [0] });
+	for (const bad of [{ index: 1, correct: [1] }, { index: 0, correct: [] }, { index: 0, correct: [2] }, { index: "0", correct: [0] }, { index: 0, correct: { length: 1 } }, {}]) {
+		host.send({ t: "fix", ...bad });
+		host.send({ t: "preview", ...bad });
+	}
+	host.send({ t: "review" });
+	await host.until(peer => peer.received.some(message => message.t === "review"));
+	// Rien sur la question à venir.
+	expect(host.received.find(message => message.t === "review").questions).toEqual([
+		{ text: "Un", multiple: false, answers: [{ text: "a", correct: false, votes: 1 }, { text: "b", correct: true, votes: 1 }] }
+	]);
+	expect(ana.view.score).toBe(1000);
+	expect(host.received.some(message => message.t === "preview")).toBe(false);
+
+	host.send({ t: "preview", index: 0, correct: [0] });
+	await host.until(peer => peer.received.some(message => message.t === "preview" && message.up === 1 && message.down === 1));
+	host.send({ t: "fix", index: 0, correct: [0] });
+	await bob.until(peer => peer.view.score === 1000);
+	await ana.until(peer => peer.view.score === 0);
+	expect(bob.view).toMatchObject({ phase: "reveal", ok: true, gained: 1000, rank: 1, correct: [0], fixes: [{ number: 1, change: 1000 }] });
+	await host.until(peer => peer.received.some(message => message.t === "fixed"));
+	expect(host.received.find(message => message.t === "fixed")).toMatchObject({ index: 0, up: 1, down: 1, question: { source: 0, text: "Un" } });
+	expect(ana.received.some(message => ["review", "preview", "fixed"].includes(message.t))).toBe(false);
+
+	await evictDurableObject(stub);
+	const back = await connect(pin, { t: "host", token: hostToken });
+	await back.until(peer => peer.view);
+	expect(back.view.question.answers.map(answer => answer.correct)).toEqual([true, false]);
+	const again = await join(pin, 1);
+	await again.until(peer => peer.view);
+	expect(again.view).toMatchObject({ score: 0, fixes: [{ number: 1, change: -1000 }] });
+	back.send({ t: "finish" });
+	await back.until(peer => peer.view.phase === "end");
+	back.send({ t: "replay" });
+	await back.until(peer => peer.view.phase === "lobby");
+	await runInDurableObject(stub, room => {
+		expect(room.game.questions[0].answers.map(answer => answer.correct)).toEqual([true, false]);
+		expect(room.ctx.storage.kv.get("room").quiz.questions[0].answers.map(answer => answer.correct)).toEqual([true, false]);
+	});
+});
+
+test("enchaînement automatique : la salle attend l'animateur qui corrige, pas indéfiniment", async () => {
+	const { host, players: [ana], stub } = await startGame(1, { autoAdvance: true });
+	await openQuestion({ host, stub });
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await host.until(peer => peer.view.phase === "reveal");
+	const wait = () => runInDurableObject(stub, async room => await room.ctx.storage.getAlarm() - Date.now());
+	expect(await wait()).toBeLessThan(10000);
+	host.send({ t: "review" });
+	await host.until(peer => peer.received.some(message => message.t === "review"));
+	expect(await wait()).toBeGreaterThan(100000);
+	// L'hôte disparaît sans refermer : l'attente a une fin.
+	host.socket.close();
+	await runInDurableObject(stub, room => {
+		room.game.enteredAt = room.game.heldUntil = Date.now() - 60000;
+	});
+	expect(await runDurableObjectAlarm(stub)).toBe(true);
+	await ana.until(peer => peer.view.phase === "scores");
+});
+
 test("exclusion, verrouillage et salle pleine", async () => {
 	const { pin, host, players: [ana] } = await startGame(2);
 	host.send({ t: "kick", id: host.view.players[0].id });
@@ -410,6 +483,16 @@ test("images : seulement celles attendues, valides et assez légères", async ()
 	expect(host.view.missingImages).toEqual(["img0"]);
 	host.send({ t: "image", id: "img0", src: IMAGE });
 	await host.until(peer => peer.view.missingImages.length === 0);
+});
+
+test("l'hôte envoie d'un coup les images d'un long quiz", async () => {
+	const questions = Array.from({ length: 50 }, (_, index) => ({ question: `Q${index}`, image: "à envoyer", answers: ["a", "b"], correct: 0 }));
+	const { pin, token: hostToken } = await openRoom({ title: "Images", questions });
+	const host = await connect(pin, { t: "host", token: hostToken });
+	await host.until(peer => peer.view);
+	host.view.missingImages.forEach(id => host.send({ t: "image", id, src: IMAGE }));
+	await host.until(peer => peer.view.missingImages.length === 0);
+	expect(host.refusal).toBeUndefined();
 });
 
 test("fermeture et expiration effacent tout le stockage", async () => {

@@ -4,10 +4,11 @@ import { createRoom, hasSession, login } from "./api.js";
 import { openEditor } from "./editor.js";
 import { MAX_IMAGE_CHARS } from "./limits.js";
 import { Link } from "./net.js";
-import { serializeQuiz } from "./quiz.js";
+import { applyCorrection, serializeQuiz } from "./quiz.js";
+import { describeEffect, openFix } from "./fix-view.js";
 import { crowdList, formatPin, invitation, podium } from "./pieces.js";
 import { renderReport } from "./report-view.js";
-import { loadDraft, loadHosted, saveHosted } from "./store.js";
+import { loadDraft, loadHosted, saveDraft, saveHosted } from "./store.js";
 import { avatar, badge, countdown, download, formatNumber, h, keepAwake, plural, shape, toast } from "./ui.js";
 
 const ENDINGS = {
@@ -32,6 +33,8 @@ export function openHost(root) {
 	let unavailable = new Set();
 	// Le bilan ouvert le reste après une reconnexion ; le podium revient à la partie suivante.
 	let isReportOpen = false;
+	// Fenêtre « Corriger la réponse », quand elle est ouverte.
+	let fixing = null;
 	// Parties de l'écran mises à jour à chaque réponse, sans tout redessiner.
 	let refreshLive = () => {};
 
@@ -166,11 +169,25 @@ export function openHost(root) {
 
 	function receive(message) {
 		if (message.t === "view") {
-			const isSameScreen = view?.phase === message.view.phase && view.index === message.view.index && !root.querySelector(".reconnecting");
+			const isSameStep = view?.phase === message.view.phase && view.index === message.view.index;
+			const isSameScreen = isSameStep && view.revision === message.view.revision && !root.querySelector(".reconnecting");
 			view = message.view;
 			uploadImages();
+			if (!isSameStep && fixing) {
+				fixing.close();
+				toast("La partie a repris, la correction est fermée.", true);
+			}
+			else if (fixing && root.querySelector(".reconnecting")) {
+				// La demande en cours a pu se perdre : on repart de ce que dit la salle.
+				fixing.close(true);
+				toast("Connexion revenue. Vérifie la correction, et recommence si besoin.", true);
+			}
 			if (isSameScreen) {
 				refreshLive();
+			}
+			else if (isSameStep && isReportOpen && root.querySelector(".report") && !root.querySelector(".reconnecting")) {
+				// Une correction change les chiffres, pas l'écran.
+				send({ t: "report" });
 			}
 			else {
 				render();
@@ -183,6 +200,15 @@ export function openHost(root) {
 		else if (message.t === "report" && view?.phase === "end" && isReportOpen) {
 			showReport(message.report);
 		}
+		else if (message.t === "review") {
+			fixing?.fill(message.questions);
+		}
+		else if (message.t === "preview") {
+			fixing?.preview(message);
+		}
+		else if (message.t === "fixed") {
+			finishFix(message);
+		}
 		else if (message.t === "csv") {
 			download("quizroom-resultats.csv", message.text, "text/csv;charset=utf-8");
 		}
@@ -191,7 +217,37 @@ export function openHost(root) {
 		}
 	}
 
+	/** Ouvre la correction d'une question jouée ; la salle suspend l'enchaînement automatique tant qu'elle est ouverte. */
+	function startFix(index) {
+		fixing = openFix({
+			index,
+			keepsWaiting: view.options.autoAdvance && view.phase !== "end",
+			onReview: () => send({ t: "review" }),
+			onPreview: (question, correct) => send({ t: "preview", index: question, correct }),
+			onApply: (question, correct) => send({ t: "fix", index: question, correct }),
+			onClose: isCancelled => {
+				fixing = null;
+				if (isCancelled) {
+					send({ t: "review-end" });
+				}
+			}
+		});
+	}
+
+	async function finishFix({ index, up, down, question }) {
+		fixing?.close();
+		const draft = await loadDraft();
+		const isInDraft = Boolean(draft) && applyCorrection(draft.quiz, question);
+		if (isInDraft) {
+			await saveDraft(draft);
+		}
+		toast(`Question ${index + 1} corrigée : ${describeEffect({ up, down })} ${isInDraft ? "Ton quiz est corrigé aussi." : "Dans l'éditeur, le quiz n'a pas changé : cette question n'y a pas été reconnue."}`);
+	}
+
+	const fixButton = (label = "Corriger la réponse") => h("button", { class: "button quiet fix-button", onclick: () => startFix(view.index) }, label);
+
 	function leaveRoom(reason) {
+		fixing?.close();
 		stopTimer?.();
 		stopTimer = null;
 		releaseScreen?.();
@@ -288,14 +344,18 @@ export function openHost(root) {
 	}
 
 	function showReport(report) {
+		const isUpdate = Boolean(root.querySelector(".report"));
 		root.querySelector(".host-end, .report").replaceWith(renderReport(report, {
 			onBack: () => {
 				isReportOpen = false;
 				render();
 			},
-			onExport: () => send({ t: "csv" })
+			onExport: () => send({ t: "csv" }),
+			onFix: startFix
 		}));
-		window.scrollTo(0, 0);
+		if (!isUpdate) {
+			window.scrollTo(0, 0);
+		}
 	}
 
 	/** Le texte du bouton dit l'état quand il est actif, l'action sinon. */
@@ -438,7 +498,8 @@ export function openHost(root) {
 		const winners = view.players.filter(player => player.ok).length;
 		return h("div", { class: "host-play" },
 			h("section", { class: "board" }, statement(), grid,
-				view.question.explanation ? h("p", { class: "explanation" }, view.question.explanation) : null),
+				view.question.explanation ? h("p", { class: "explanation" }, view.question.explanation) : null,
+				fixButton()),
 			h("aside", { class: "live" },
 				h("h2", {}, `${winners} / ${plural(view.players.length, "bonne réponse").replace(/bonne réponses/, "bonnes réponses")}`),
 				list,
@@ -460,6 +521,7 @@ export function openHost(root) {
 		return h("div", { class: "host-scores" },
 			h("h1", {}, "Classement"),
 			table,
+			fixButton("Corriger une réponse"),
 			h("div", { class: "host-next" }, h("button", { class: "button primary big", "data-next": true, onclick: next }, "Question suivante")));
 	}
 
@@ -486,6 +548,7 @@ export function openHost(root) {
 	return {
 		close() {
 			closed = true;
+			fixing?.close();
 			stopTimer?.();
 			releaseScreen?.();
 			link?.close();

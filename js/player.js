@@ -47,6 +47,8 @@ export function openPlayer(root, pin) {
 	// Réponse donnée mais pas encore confirmée par la salle : elle repart après une coupure.
 	let pending = null;
 	let stopTimer = null;
+	// Le classement déplié le reste si une correction arrive.
+	let isBoardOpen = false;
 	let avatarTimer = null;
 	// Volet ouvert dans la salle d'attente ; il le reste après une reconnexion.
 	let openPanel = null;
@@ -209,6 +211,10 @@ export function openPlayer(root, pin) {
 		view.index >= 0 && view.phase !== "end" ? h("span", {}, `${view.index + 1} / ${view.total}`) : null,
 		h("span", { class: "score" }, `${formatNumber(view.score)} pts`));
 
+	/** Ce que l'animateur a changé au score depuis la dernière question. */
+	const corrections = () => (view.fixes?.length > 0 ? h("div", { class: "corrections", role: "status" }, view.fixes.map(({ number, change }) => h("p", {},
+		`L'animateur a corrigé la question ${number} : `, h("strong", {}, change > 0 ? `+${plural(change, "point")}` : `${plural(-change, "point")} en moins`)))) : null);
+
 	const statement = () => [
 		view.text ? h("h1", { class: "player-question" }, view.text) : null,
 		view.image ? h("div", { class: "player-image" }, picture()) : null
@@ -240,6 +246,7 @@ export function openPlayer(root, pin) {
 		}
 		else if (view.phase === "end") {
 			show(header(), h("div", { class: "player-center" },
+				corrections(),
 				h("p", {}, "Partie terminée"),
 				h("div", { class: "avatar-final" }, avatar(view.avatar)),
 				h("p", { class: `final-rank rank-${view.rank}` }, ordinal(view.rank)),
@@ -303,6 +310,7 @@ export function openPlayer(root, pin) {
 	function renderScores() {
 		const { move } = view;
 		show(h("div", { class: "player-center" },
+			corrections(),
 			h("h1", {}, `Tu es ${ordinal(view.rank)}`),
 			move ? h("p", { class: move > 0 ? "move-up" : "" }, move > 0 ? `▲ ${plural(move, "place")} de mieux` : `▼ ${plural(-move, "place")} de moins`) : null,
 			board(view.board)));
@@ -310,13 +318,19 @@ export function openPlayer(root, pin) {
 
 	function renderPodium() {
 		const isOnPodium = view.board.slice(0, 3).some(row => row.isMe);
-		const all = h("div", { class: "panel", hidden: true }, board(view.board));
-		const toggle = h("button", { class: "button quiet", "aria-expanded": "false", onclick: () => {
-			all.hidden = !all.hidden;
-			toggle.setAttribute("aria-expanded", String(!all.hidden));
-			toggle.textContent = all.hidden ? "Voir tout le classement" : "Replier le classement";
-		} }, "Voir tout le classement");
+		const all = h("div", { class: "panel" }, board(view.board));
+		const toggle = h("button", { class: "button quiet", onclick: () => {
+			isBoardOpen = !isBoardOpen;
+			showBoard();
+		} });
+		const showBoard = () => {
+			all.hidden = !isBoardOpen;
+			toggle.setAttribute("aria-expanded", String(isBoardOpen));
+			toggle.textContent = isBoardOpen ? "Replier le classement" : "Voir tout le classement";
+		};
+		showBoard();
 		show(h("div", { class: "player-center" },
+			corrections(),
 			h("h1", {}, isOnPodium ? `Bravo, tu finis ${ordinal(view.rank)} !` : `Tu finis ${ordinal(view.rank)}`),
 			isOnPodium ? null : h("p", {}, plural(view.score, "point")),
 			podium(view.board),
@@ -386,11 +400,11 @@ export function openPlayer(root, pin) {
 		const answered = view.choices !== null;
 		const verdict = view.ok ? "Bonne réponse" : answered ? "Mauvaise réponse" : "Pas de réponse";
 		const right = view.correct.map(index => h("li", {}, h("span", { class: `badge answer-${index}` }, shape(index)), view.answers[index]));
-		show(header(), h("div", { class: `player-center result ${view.ok ? "result-ok" : "result-ko"}`, role: "status" },
+		show(header(), corrections(), h("div", { class: `player-center result ${view.ok ? "result-ok" : "result-ko"}`, role: "status" },
 			h("h1", {}, verdict),
 			h("p", { class: "gain" }, `+${formatNumber(view.gained)}`),
 			view.streak > 1 && !view.phonesOnly ? h("p", {}, `${view.streak} bonnes réponses d'affilée`) : null,
-			view.ok && !view.phonesOnly ? null : [view.ok ? null : h("p", { class: "muted" }, view.correct.length > 1 ? "Il fallait choisir" : "La bonne réponse"), h("ul", { class: "right-answers" }, right)],
+			view.ok && !view.phonesOnly ? null : [view.ok ? null : h("p", { class: "muted" }, view.correct.length === 1 ? "La bonne réponse" : view.multiple ? "Il fallait choisir" : "Les réponses acceptées"), h("ul", { class: "right-answers" }, right)],
 			view.explanation ? h("p", { class: "explanation" }, view.explanation) : null,
 			view.phonesOnly ? h("p", { class: "place" }, foundText()) : h("p", { class: "place" }, `${ordinal(view.rank)} sur ${view.playerCount}`,
 				view.ahead?.gap > 0 ? `, à ${plural(view.ahead.gap, "point")} de ${view.ahead.name}` : "")));

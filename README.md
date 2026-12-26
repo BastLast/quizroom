@@ -49,6 +49,14 @@ Le réglage « Où suit-on la partie ? » se choisit avant d'ouvrir la salle :
 - **Sur un grand écran** : la télé ou le projecteur affiche l'écran de l'animateur, les téléphones servent surtout à répondre.
 - **Chacun son téléphone** : sans télé, chaque téléphone affiche les joueurs présents, la question et son image, le nombre de réponses reçues, la correction, le classement autour du joueur, puis le podium.
 
+## Corriger une réponse
+
+L'animateur s'est trompé en écrivant le quiz ? « Corriger la réponse » est proposé pendant la correction, au classement et sur chaque question du bilan. La fenêtre annonce combien de joueurs gagnent ou perdent des points avant de valider.
+
+Toute la partie est alors recomptée depuis les réponses enregistrées : points, séries, rangs, bilan et CSV. Les joueurs dont le score change le lisent aussitôt, ou à leur retour s'ils étaient déconnectés. Si une question à réponse unique reçoit plusieurs bonnes réponses, chacune compte juste ; une question à réponses multiples exige toujours l'ensemble exact.
+
+La correction vaut aussi pour « Rejouer » et pour le quiz gardé dans l'éditeur, si la question y est reconnue. L'enchaînement automatique attend la fin de la correction, deux minutes au plus si l'animateur disparaît.
+
 ## Bilan de la partie
 
 Après le podium, l'animateur ouvre « Bilan de la partie » : chiffres clés, récompenses à annoncer, tableau des joueurs avec le détail de leurs réponses, résultats de chaque question et vue d'ensemble. L'export CSV reprend ces chiffres.

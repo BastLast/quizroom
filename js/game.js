@@ -10,6 +10,8 @@ export const RETURN_MS = 15000;
 
 const AUTO_REVEAL_MS = 8000;
 const AUTO_SCORES_MS = 6000;
+// L'enchaînement automatique attend l'animateur qui corrige, mais pas indéfiniment s'il disparaît.
+export const HOLD_MS = 120000;
 
 // Une réponse partie juste avant la fin a le temps d'arriver.
 const GRACE_MS = 400;
@@ -38,6 +40,15 @@ export function computePoints(points, elapsedMs, durationMs, speedBonus) {
 	return Math.round(points * (1 - ratio / 2));
 }
 
+/**
+ * Dit si un choix est bon. À réponses multiples, il faut l'ensemble exact ;
+ * sinon, chacune des bonnes réponses compte juste.
+ */
+function rightChoices({ multiple, answers }) {
+	const right = answers.flatMap((answer, index) => (answer.correct ? [index] : []));
+	return multiple ? choices => choices.join() === right.join() : ([choice]) => right.includes(choice);
+}
+
 export class Game {
 	constructor(quiz, options = {}, now = Date.now) {
 		this.options = { ...DEFAULT_OPTIONS, ...options };
@@ -47,16 +58,20 @@ export class Game {
 		}
 		this.now = now;
 		this.title = quiz.title;
-		const questions = this.options.shuffleQuestions ? shuffled(quiz.questions) : quiz.questions;
-		this.questions = questions.map(question => ({
-			...question,
-			answers: this.options.shuffleAnswers ? shuffled(question.answers) : question.answers
-		}));
+		// La place d'origine permet de reporter une correction dans le quiz, même mélangé.
+		const questions = quiz.questions.map((question, source) => {
+			const answers = question.answers.map((answer, place) => ({ ...answer, source: place }));
+			return { ...question, source, answers: this.options.shuffleAnswers ? shuffled(answers) : answers };
+		});
+		this.questions = this.options.shuffleQuestions ? shuffled(questions) : questions;
 		this.phase = "lobby";
 		this.index = -1;
 		this.deadline = 0;
 		this.startedAt = 0;
 		this.enteredAt = 0;
+		this.heldUntil = 0;
+		// Change à chaque correction après coup, pour redessiner une étape déjà affichée.
+		this.revision = 0;
 		this.nextId = 1;
 		// Images déjà reçues : une image absente n'est pas annoncée aux joueurs.
 		this.images = new Set();
@@ -143,6 +158,7 @@ export class Game {
 	enter(phase) {
 		this.phase = phase;
 		this.enteredAt = this.now();
+		this.heldUntil = 0;
 	}
 
 	/** Étape suivante, demandée par l'hôte ou par l'enchaînement automatique. */
@@ -176,19 +192,19 @@ export class Game {
 			return isWaitingForReturns ? Math.min(end, Math.max(...missing.map(player => player.lostAt + RETURN_MS), this.now())) : end;
 		}
 		if (this.options.autoAdvance && this.phase === "reveal") {
-			return this.enteredAt + AUTO_REVEAL_MS;
+			return Math.max(this.enteredAt + AUTO_REVEAL_MS, this.heldUntil);
 		}
 		if (this.options.autoAdvance && this.phase === "scores") {
-			return this.enteredAt + AUTO_SCORES_MS;
+			return Math.max(this.enteredAt + AUTO_SCORES_MS, this.heldUntil);
 		}
 		return null;
 	}
 
 	/** État à enregistrer, sans les questions qui ne changent pas pendant la partie. */
 	snapshot() {
-		const { phase, index, deadline, startedAt, enteredAt, nextId, locked, cutShort, options } = this;
+		const { phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, options } = this;
 		return {
-			phase, index, deadline, startedAt, enteredAt, nextId, locked, cutShort, options,
+			phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, options,
 			images: [...this.images],
 			banned: [...this.banned],
 			players: [...this.players.values()].map(({ online, ...player }) => player)
@@ -205,6 +221,12 @@ export class Game {
 	}
 
 	nextQuestion() {
+		// Un joueur absent verra encore à son retour ce qui a changé son score.
+		for (const player of this.players.values()) {
+			if (player.online) {
+				delete player.fixes;
+			}
+		}
 		this.index++;
 		this.enter("ready");
 		this.deadline = this.now() + READY_MS;
@@ -239,21 +261,109 @@ export class Game {
 	}
 
 	closeAnswers() {
-		const { question } = this;
-		const correct = this.correctChoices().join();
 		this.enter("reveal");
+		this.grade();
+	}
+
+	/** Recompte toute la partie depuis les réponses enregistrées. */
+	grade() {
+		const questions = this.questions.slice(0, this.playedCount).map(question => ({ ...question, isRight: rightChoices(question) }));
 		for (const player of this.players.values()) {
-			const answer = player.answers[this.index];
-			if (answer && answer.choices.join() === correct) {
-				answer.ok = true;
-				answer.gained = computePoints(question.points, answer.elapsed, question.duration * 1000, this.options.speedBonus);
-				player.score += answer.gained;
-				player.streak++;
-			}
-			else {
-				player.streak = 0;
+			player.score = 0;
+			player.streak = 0;
+			questions.forEach(({ isRight, points, duration }, index) => {
+				const answer = player.answers[index];
+				const ok = Boolean(answer) && isRight(answer.choices);
+				player.streak = ok ? player.streak + 1 : 0;
+				if (answer) {
+					answer.ok = ok;
+					answer.gained = ok ? computePoints(points, answer.elapsed, duration * 1000, this.options.speedBonus) : 0;
+					player.score += answer.gained;
+				}
+			});
+		}
+	}
+
+	// --- Correction après coup
+
+	/** Jamais pendant une question : personne n'est dérangé en pleine réponse. */
+	get canFix() {
+		return ["reveal", "scores", "end"].includes(this.phase);
+	}
+
+	isFixable(index, correct) {
+		const count = this.questions[index]?.answers.length;
+		return this.canFix && Number.isInteger(index) && index >= 0 && index < this.playedCount
+			&& Array.isArray(correct) && correct.length > 0 && correct.length <= count && new Set(correct).size === correct.length
+			&& correct.every(choice => Number.isInteger(choice) && choice >= 0 && choice < count);
+	}
+
+	/** Combien de joueurs gagneraient ou perdraient des points, ou null si la demande n'est pas valable. */
+	previewFix(index, correct) {
+		if (!this.isFixable(index, correct)) {
+			return null;
+		}
+		const question = this.questions[index];
+		const isRight = rightChoices({ ...question, answers: question.answers.map((_, choice) => ({ correct: correct.includes(choice) })) });
+		const answers = [...this.players.values()].map(player => player.answers[index]).filter(answer => answer && question.points > 0);
+		return {
+			up: answers.filter(answer => !answer.ok && isRight(answer.choices)).length,
+			down: answers.filter(answer => answer.ok && !isRight(answer.choices)).length
+		};
+	}
+
+	/** Change les bonnes réponses d'une question jouée et recompte tout. Renvoie false si rien ne change. */
+	fix(index, correct) {
+		if (!this.isFixable(index, correct) || this.questions[index].answers.every((answer, choice) => answer.correct === correct.includes(choice))) {
+			return false;
+		}
+		const before = new Map([...this.players.values()].map(player => [player, player.score]));
+		this.questions[index].answers.forEach((answer, choice) => {
+			answer.correct = correct.includes(choice);
+		});
+		this.grade();
+		this.revision++;
+		for (const [player, score] of before) {
+			const change = player.score - score;
+			if (change !== 0) {
+				const { [index]: earlier = 0, ...others } = player.fixes ?? {};
+				// Un absent n'a pas vu la correction précédente : on lui dira le total.
+				const told = change + (player.online ? 0 : earlier);
+				player.fixes = told === 0 ? others : { ...others, [index]: told };
 			}
 		}
+		return true;
+	}
+
+	/** Questions que l'animateur peut corriger, avec le nombre de votes de chaque réponse. */
+	fixable() {
+		return this.canFix ? this.questions.slice(0, this.playedCount).map(({ text, multiple, answers }, index) => ({
+			text,
+			multiple,
+			answers: answers.map((answer, choice) => ({ text: answer.text, correct: answer.correct, votes: this.tally(index)[choice] }))
+		})) : [];
+	}
+
+	/** Une question telle qu'elle était écrite dans le quiz, pour y reporter sa correction. */
+	original(index) {
+		const { source = this.options.shuffleQuestions ? undefined : index, text, answers } = this.questions[index];
+		return {
+			source,
+			text,
+			answers: answers.toSorted((a, b) => (a.source ?? 0) - (b.source ?? 0)).map(answer => ({ text: answer.text, correct: answer.correct }))
+		};
+	}
+
+	/** Suspend l'enchaînement automatique, ou le relance avec un délai entier. */
+	hold(isHeld) {
+		if (!this.options.autoAdvance || !["reveal", "scores"].includes(this.phase) || (!isHeld && this.heldUntil === 0)) {
+			return false;
+		}
+		this.heldUntil = isHeld ? this.now() + HOLD_MS : 0;
+		if (!isHeld) {
+			this.enteredAt = this.now();
+		}
+		return true;
 	}
 
 	showScores() {
@@ -287,11 +397,11 @@ export class Game {
 		return this.question.answers.flatMap((answer, index) => (answer.correct ? [index] : []));
 	}
 
-	/** Nombre de votes pour chaque réponse de la question en cours. */
-	tally() {
-		const counts = this.question.answers.map(() => 0);
+	/** Nombre de votes pour chaque réponse d'une question. */
+	tally(index = this.index) {
+		const counts = this.questions[index].answers.map(() => 0);
 		for (const player of this.players.values()) {
-			player.answers[this.index]?.choices.forEach(choice => counts[choice]++);
+			player.answers[index]?.choices.forEach(choice => counts[choice]++);
 		}
 		return counts;
 	}
@@ -345,6 +455,10 @@ export class Game {
 		};
 		if (this.options.phonesOnly) {
 			Object.assign(view, this.phoneView(player, ranking, place));
+		}
+		const fixes = Object.entries(player.fixes ?? {});
+		if (this.canFix && fixes.length > 0) {
+			view.fixes = fixes.map(([index, change]) => ({ number: Number(index) + 1, change }));
 		}
 		if (this.phase === "lobby" || this.phase === "end") {
 			return view;
@@ -410,6 +524,7 @@ export class Game {
 			index: this.index,
 			total: this.questions.length,
 			locked: this.locked,
+			revision: this.revision,
 			options: this.options,
 			missingImages: this.questions.map(question => question.image).filter(image => image && !this.images.has(image)),
 			players: [...this.players.values()].map(player => {
