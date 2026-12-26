@@ -322,16 +322,21 @@ test("avec un grand écran, les joueurs ne reçoivent aucun message de suivi", a
 	}
 });
 
-test("bilan : à la fin, pour l'hôte seulement, après un sommeil et jusqu'à rejouer", async () => {
-	const { pin, token: hostToken, host, players: [ana], stub } = await startGame(1);
+test("bilan : à la fin, complet pour l'hôte, personnel pour un joueur, jusqu'à rejouer", async () => {
+	const { pin, token: hostToken, host, players: [ana, bob], stub } = await startGame(2);
 	const reports = peer => peer.received.filter(message => message.t === "report");
 	host.send({ t: "report" });
 	await openQuestion({ host, stub });
+	ana.send({ t: "report" });
 	ana.send({ t: "answer", index: 0, choices: [1] });
+	bob.send({ t: "answer", index: 0, choices: [0] });
 	await host.until(peer => peer.view.phase === "reveal");
+	host.send({ t: "share-awards" });
 	host.send({ t: "finish" });
 	await host.until(peer => peer.view.phase === "end");
+	await ana.until(peer => peer.view.phase === "end");
 	expect(reports(host)).toEqual([]);
+	expect(reports(ana)).toEqual([]);
 	await evictDurableObject(stub);
 	const back = await connect(pin, { t: "host", token: hostToken });
 	await back.until(peer => peer.view?.phase === "end");
@@ -339,15 +344,29 @@ test("bilan : à la fin, pour l'hôte seulement, après un sommeil et jusqu'à r
 	back.send({ t: "report" });
 	await back.until(peer => reports(peer).length > 0);
 	const { report } = reports(back)[0];
-	expect(report.summary).toMatchObject({ players: 1, questions: 1, total: 2, success: 1 });
+	expect(report.summary).toMatchObject({ players: 2, questions: 1, total: 2, success: 0.5 });
+	expect(report.areAwardsShared).toBe(false);
 	expect(JSON.stringify(report)).not.toMatch(/token|0000000/);
-	expect(reports(ana)).toEqual([]);
+	// Le joueur reçoit le sien, et rien des autres.
+	await ana.until(peer => reports(peer).length === 1);
+	expect(reports(ana)[0].report).toMatchObject({ rank: 1, answered: 1, asked: 1, correct: 1, awards: null, questions: [{ state: "ok", found: 0.5 }] });
+	expect(JSON.stringify(reports(ana))).not.toMatch(/token|0000000|J1|J2|votes|silent/);
+	bob.send({ t: "share-awards" });
+	bob.send({ t: "report" });
+	await bob.until(peer => reports(peer).length === 1);
+	expect(reports(bob)[0].report.awards).toBe(null);
+	const views = ana.received.filter(message => message.t === "view").length;
+	back.send({ t: "share-awards" });
+	await back.until(peer => reports(peer).at(-1).report.areAwardsShared);
+	await ana.until(peer => peer.received.filter(message => message.t === "view").length === views + 1);
+	ana.send({ t: "report" });
+	await ana.until(peer => Array.isArray(reports(peer).at(-1).report.awards));
 	back.send({ t: "replay" });
 	await back.until(peer => peer.view.phase === "lobby");
 	back.send({ t: "report" });
 	back.send({ t: "lock", value: true });
 	await back.until(peer => peer.view.locked);
-	expect(reports(back)).toHaveLength(1);
+	expect(reports(back)).toHaveLength(2);
 });
 
 test("correction après coup : par l'hôte seul, scores à jour partout, gardée au réveil et en rejouant", async () => {

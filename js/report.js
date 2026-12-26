@@ -187,6 +187,28 @@ export function buildReport(game) {
 	};
 }
 
+/** Le bilan d'un joueur : ses résultats et ceux de la salle entière, jamais ceux d'un autre. */
+export function buildPlayerReport(game, token) {
+	const { players, questions, summary, awards } = buildReport(game);
+	const entry = game.ranking().find(({ player }) => player.token === token);
+	const { id, rank, score, asked, answered, correct, averageMs, bestStreak, results } = describePlayer(entry, questions.length);
+	return {
+		rank, score, asked, answered, correct, averageMs, bestStreak,
+		playerCount: game.players.size,
+		roomAverageMs: players.length > 1 ? summary.averageMs : null,
+		questions: questions.map(({ text, answers, correct: found, asked: present }, index) => ({
+			text,
+			explanation: game.questions[index].explanation,
+			answers: answers.map(answer => ({ text: answer.text, correct: answer.correct })),
+			found: share(found, present),
+			...results[index]
+		})),
+		awards: game.areAwardsShared ? awards.map(({ title, text, winners }) => ({
+			title, text, winners: winners.map(winner => ({ name: winner.name, avatar: winner.avatar, isMe: winner.id === id }))
+		})) : null
+	};
+}
+
 const MARKS = { ok: "✓", ko: "✗" };
 
 /** Deux tableaux, joueurs puis questions, lisibles dans un tableur français. */

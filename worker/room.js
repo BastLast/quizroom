@@ -4,7 +4,7 @@ import {
 	HELLO_TIMEOUT_MS, HOST_RATE, MAX_IMAGE_CHARS, MAX_MESSAGE_CHARS, MAX_ROOM_IMAGE_CHARS, MAX_SOCKETS, PLAYER_RATE, ROOM_IDLE_MS, ROOM_LIFETIME_MS
 } from "../js/limits.js";
 import { applyCorrection, isDirectImage } from "../js/quiz.js";
-import { buildReport, reportToCsv } from "../js/report.js";
+import { buildPlayerReport, buildReport, reportToCsv } from "../js/report.js";
 import { isSame } from "./auth.js";
 
 const isToken = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
@@ -211,6 +211,9 @@ export class Room extends DurableObject {
 				this.refreshPhones();
 			}
 		}
+		else if (message.t === "report" && game.phase === "end") {
+			this.send(socket, { t: "report", report: buildPlayerReport(game, token) });
+		}
 		else if (message.t === "leave") {
 			if (game.phase === "lobby") {
 				game.players.delete(token);
@@ -260,7 +263,14 @@ export class Room extends DurableObject {
 			this.tellHosts({ t: "csv", text: reportToCsv(buildReport(game)) });
 		}
 		else if (message.t === "report" && game.phase === "end") {
-			this.tellHosts({ t: "report", report: buildReport(game) });
+			this.sendReport();
+		}
+		else if (message.t === "share-awards" && game.phase === "end" && !game.areAwardsShared) {
+			// La nouvelle vue invite les bilans ouverts à se mettre à jour.
+			await this.change(() => {
+				game.areAwardsShared = true;
+			});
+			this.sendReport();
 		}
 		else if (message.t === "review" || message.t === "review-end") {
 			await this.review(message.t === "review");
@@ -277,6 +287,10 @@ export class Room extends DurableObject {
 		else if (message.t === "close") {
 			await this.destroy("closed");
 		}
+	}
+
+	sendReport() {
+		this.tellHosts({ t: "report", report: { ...buildReport(this.game), areAwardsShared: this.game.areAwardsShared } });
 	}
 
 	/** L'animateur ouvre ou ferme la correction ; l'enchaînement automatique l'attend, dans une limite de temps. */

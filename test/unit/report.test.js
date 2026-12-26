@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { Game } from "../../js/game.js";
 import { parseQuiz } from "../../js/quiz.js";
-import { buildReport, reportToCsv } from "../../js/report.js";
+import { buildPlayerReport, buildReport, reportToCsv } from "../../js/report.js";
 
 const quiz = parseQuiz({
 	title: "Bilan",
@@ -139,4 +139,42 @@ test("le CSV reprend les chiffres, échappe guillemets et formules", () => {
 	assert.ok(csv.includes('"a""b"'));
 	assert.ok(csv.includes('"1";"Ana";"1000";"1";"1";"1";"100 %";"1,5 s";"1";"✓ a (1,5 s)"'));
 	assert.ok(csv.includes('"1";"Q1";"1";"6";"1"'));
+});
+
+test("bilan d'un joueur : ses résultats et ceux de la salle, rien sur les autres", () => {
+	play({ Ana: [0, 1000], Bob: [1, 2000] });
+	play({ Ana: [2, 3000], Bob: [0, 4000], Cid: [0, 5000] });
+	game.join("jeton-Eve", "Eve");
+	play({ Bob: [0, 1000], Eve: [1, 1000] });
+	game.finish();
+	const mine = buildPlayerReport(game, "jeton-Ana");
+	assert.deepEqual({ ...mine, questions: null }, { rank: 2, playerCount: 5, score: 1000, asked: 3, answered: 2, correct: 1, averageMs: 2000, bestStreak: 1, roomAverageMs: 17000 / 7, questions: null, awards: null });
+	assert.deepEqual(mine.questions.map(({ state, choices, found }) => ({ state, choices, found })), [
+		{ state: "ok", choices: [0], found: 1 / 4 },
+		{ state: "ko", choices: [2], found: 2 / 4 },
+		{ state: "none", choices: [], found: 1 / 5 }
+	]);
+	assert.deepEqual(Object.keys(mine.questions[0]).sort(), ["answers", "choices", "elapsed", "explanation", "found", "gained", "state", "text"]);
+	assert.deepEqual(Object.keys(mine.questions[0].answers[0]), ["text", "correct"]);
+	assert.doesNotMatch(JSON.stringify(mine), /jeton|Ana|Bob|Cid|Dan|Eve|votes|silent|first/);
+	// Dan n'a jamais répondu, Eve est arrivée en cours, Fay après la fin.
+	assert.deepEqual([buildPlayerReport(game, "jeton-Dan")].map(({ answered, asked, averageMs }) => ({ answered, asked, averageMs })), [{ answered: 0, asked: 3, averageMs: null }]);
+	assert.deepEqual(buildPlayerReport(game, "jeton-Eve").questions.map(({ state }) => state), ["absent", "absent", "ko"]);
+	game.join("jeton-Fay", "Fay");
+	assert.equal(buildPlayerReport(game, "jeton-Fay").asked, 0);
+});
+
+test("les récompenses n'arrivent chez les joueurs qu'une fois montrées, et repartent à zéro en rejouant", () => {
+	for (let round = 0; round < 3; round++) {
+		play({ Ana: [0, 1000], Bob: [1, 5000], Cid: [1, 6000] });
+	}
+	game.finish();
+	assert.equal(buildPlayerReport(game, "jeton-Ana").awards, null);
+	game.areAwardsShared = true;
+	const { awards } = buildPlayerReport(game, "jeton-Ana");
+	assert.deepEqual(awards.find(({ title }) => title === "En feu").winners.map(({ name, isMe }) => ({ name, isMe })), [{ name: "Ana", isMe: true }]);
+	assert.ok(buildPlayerReport(game, "jeton-Bob").awards.find(({ title }) => title === "En feu").winners.every(({ isMe }) => !isMe));
+	assert.doesNotMatch(JSON.stringify(awards), /jeton|"id"/);
+	assert.equal(Game.restore("Bilan", game.questions, structuredClone(game.snapshot())).areAwardsShared, true);
+	assert.equal(game.restart(quiz).areAwardsShared, false);
 });

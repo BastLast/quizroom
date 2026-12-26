@@ -61,7 +61,9 @@ La correction vaut aussi pour « Rejouer » et pour le quiz gardé dans l'édite
 
 Après le podium, l'animateur ouvre « Bilan de la partie » : chiffres clés, récompenses à annoncer, tableau des joueurs avec le détail de leurs réponses, résultats de chaque question et vue d'ensemble. L'export CSV reprend ces chiffres.
 
-Seules les questions menées jusqu'à la correction comptent, et un joueur arrivé en cours n'est pas pénalisé pour les précédentes. Le bilan reste disponible, même après un rechargement, jusqu'à « Rejouer » ou la fermeture de la salle. Les joueurs ne le reçoivent pas.
+Seules les questions menées jusqu'à la correction comptent, et un joueur arrivé en cours n'est pas pénalisé pour les précédentes. Le bilan reste disponible, même après un rechargement, jusqu'à « Rejouer » ou la fermeture de la salle.
+
+Chaque joueur a aussi le sien à la fin, avec le même bouton : ses chiffres, ses réponses question par question et le pourcentage de la salle qui a trouvé. Rien n'y dit ce que les autres ont répondu. Les récompenses n'y apparaissent que lorsque l'animateur clique sur « Montrer les récompenses aux joueurs », pour qu'il puisse les annoncer d'abord.
 
 ## Fonctionnement
 

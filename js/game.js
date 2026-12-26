@@ -78,6 +78,8 @@ export class Game {
 		this.locked = false;
 		// Partie arrêtée avant la correction : la question en cours ne compte pas.
 		this.cutShort = false;
+		// Les joueurs découvrent les récompenses quand l'animateur les a annoncées.
+		this.areAwardsShared = false;
 		this.players = new Map();
 		this.banned = new Set();
 	}
@@ -202,9 +204,9 @@ export class Game {
 
 	/** État à enregistrer, sans les questions qui ne changent pas pendant la partie. */
 	snapshot() {
-		const { phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, options } = this;
+		const { phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, areAwardsShared, options } = this;
 		return {
-			phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, options,
+			phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, areAwardsShared, options,
 			images: [...this.images],
 			banned: [...this.banned],
 			players: [...this.players.values()].map(({ online, ...player }) => player)

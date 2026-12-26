@@ -351,7 +351,8 @@ export function openHost(root) {
 				render();
 			},
 			onExport: () => send({ t: "csv" }),
-			onFix: startFix
+			onFix: startFix,
+			onShare: () => send({ t: "share-awards" })
 		}));
 		if (!isUpdate) {
 			window.scrollTo(0, 0);

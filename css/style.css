@@ -291,6 +291,36 @@ h1.host-question { font-size: clamp(1.6rem, 3.4vw, 3.25rem); overflow-wrap: anyw
 .result-grid tbody tr:hover { background: var(--night-2); }
 .result-grid th:first-child { position: sticky; left: 0; max-width: 14rem; padding-right: 1rem; background: var(--night); text-align: left; overflow-wrap: anywhere; }
 
+/* Bilan, pour un joueur */
+.player-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+.player-report h1 { font-size: 1.9rem; }
+.player-report h2 { font-size: 1.3rem; }
+.player-report section { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+.player-report-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.my-figures { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem 1rem; padding: 1rem; border-radius: var(--radius); background: var(--night-2); }
+.my-figures li { display: grid; align-content: start; }
+.my-figures strong { font-size: 1.6rem; line-height: 1.15; color: var(--lamp); font-variant-numeric: tabular-nums; }
+.my-figures small { font-size: .95rem; color: #cfe0e0; }
+.player-report .awards { grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+.player-report .awards li { padding: .75rem; }
+.player-report .awards .avatar { width: 3.25rem; }
+.player-report .awards .mine { background: var(--lamp); }
+.player-report .awards .mine h3 { color: var(--ink); }
+.player-report h3 { margin: 0; }
+.my-questions { display: grid; gap: .4rem; }
+.my-questions details { border-radius: 10px; background: var(--night-2); }
+.my-questions summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .7rem; min-height: 52px; padding: .5rem .75rem; cursor: pointer; list-style: none; }
+.my-questions summary::-webkit-details-marker { display: none; }
+.my-questions summary::after { content: "▾"; color: #b6cfd0; }
+.my-questions [open] summary::after { content: "▴"; }
+.my-question { display: -webkit-box; overflow: hidden; font-weight: 650; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.my-questions [open] .my-question { display: block; }
+.my-questions summary strong { font-variant-numeric: tabular-nums; }
+.my-questions dl { display: grid; gap: .6rem; margin: 0; padding: .25rem .75rem .9rem; }
+.my-questions dt { font-size: .95rem; color: #cfe0e0; }
+.my-questions dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.my-questions .explanation { font-weight: 400; }
+
 /* Correction après coup */
 .fix-button { align-self: flex-start; justify-self: start; }
 .host-scores .fix-button { align-self: center; }

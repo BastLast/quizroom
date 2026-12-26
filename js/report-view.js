@@ -24,7 +24,7 @@ const COLUMNS = [
 ];
 
 const section = (title, hint, ...content) => h("section", { class: "report-section" }, h("h2", {}, title), hint ? h("p", { class: "muted" }, hint) : null, content);
-const mark = state => h("span", { class: `mark mark-${state}`, role: "img", "aria-label": STATES[state][1], title: STATES[state][1] }, STATES[state][0]);
+export const mark = state => h("span", { class: `mark mark-${state}`, role: "img", "aria-label": STATES[state][1], title: STATES[state][1] }, STATES[state][0]);
 
 function keyFigures({ players, questions, total, participation, success, averageMs }) {
 	const figures = [
@@ -39,7 +39,7 @@ function keyFigures({ players, questions, total, participation, success, average
 
 const names = winners => new Intl.ListFormat("fr").format(winners.map(({ name }) => name));
 
-const awardList = awards => h("ul", { class: "awards" }, awards.map(({ title, text, winners }) => h("li", {},
+export const awardList = awards => h("ul", { class: "awards" }, awards.map(({ title, text, winners }) => h("li", { class: winners.some(({ isMe }) => isMe) ? "mine" : "" },
 	h("div", { class: "award-faces" }, winners.map(({ avatar: code }) => avatar(code))),
 	h("div", {},
 		h("h3", {}, title),
@@ -127,8 +127,8 @@ const resultGrid = ({ players, questions }) => h("div", { class: "table-scroll" 
 	h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Joueur"), questions.map((question, index) => h("th", { scope: "col", title: question.text }, String(index + 1))))),
 	h("tbody", {}, players.map(player => h("tr", {}, h("th", { scope: "row" }, player.name), player.results.map(({ state }) => h("td", {}, mark(state))))))));
 
-export function renderReport(report, { onBack, onExport, onFix }) {
-	const { summary, awards, players, questions } = report;
+export function renderReport(report, { onBack, onExport, onFix, onShare }) {
+	const { summary, awards, players, questions, areAwardsShared } = report;
 	const hasLateArrivals = players.some(player => player.results.some(({ state }) => state === "absent"));
 	const legend = Object.keys(STATES).filter(state => state !== "absent" || hasLateArrivals);
 	return h("div", { class: "report" },
@@ -141,7 +141,9 @@ export function renderReport(report, { onBack, onExport, onFix }) {
 			? h("p", {}, "Aucune question n'est allée jusqu'à la correction : il n'y a rien à raconter.")
 			: [
 				keyFigures(summary),
-				awards.length > 0 ? section("Récompenses", "À annoncer à voix haute.", awardList(awards)) : null,
+				awards.length > 0 ? section("Récompenses", areAwardsShared ? "Les joueurs les voient dans leur bilan." : "À annoncer à voix haute, avant de les montrer sur les téléphones.",
+					awardList(awards),
+					areAwardsShared ? null : h("button", { class: "button quiet fix-button", onclick: onShare }, "Montrer les récompenses aux joueurs")) : null,
 				section("Joueurs", "Clique sur une colonne pour trier, sur un joueur pour voir ses réponses. La réussite porte sur les réponses données.", playerTable(report)),
 				section("Questions", null, h("ol", { class: "question-cards" }, questions.map(questionCard(onFix)))),
 				section("Vue d'ensemble", null, h("p", { class: "legend" }, legend.map(state => h("span", {}, mark(state), ` ${STATES[state][1]}`))), resultGrid(report))

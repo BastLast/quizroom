@@ -6,6 +6,7 @@ import { AVATAR_SEND_MS, MAX_NAME_LENGTH, PROBE_IMAGE_MS, PROBE_MS } from "./lim
 import { Link } from "./net.js";
 import { crowdList, formatPin, invitation, podium } from "./pieces.js";
 import { isDirectImage } from "./quiz.js";
+import { renderPlayerReport } from "./player-report.js";
 import { loadSession, readItem, saveSession, writeItem } from "./store.js";
 import { avatar, countdown, formatNumber, h, keepAwake, ordinal, plural, shape } from "./ui.js";
 
@@ -26,6 +27,7 @@ const FINAL = new Set(["kicked", "closed", "expired", "gone", "replaced", "abuse
 // Il n'y a plus rien à reprendre après ces refus.
 const FORGET = new Set(["closed", "expired", "gone"]);
 const NAME = "quizroom-name";
+const REPORT = "quizroom-report";
 // Une étape qui n'arrive pas après la fin du chrono trahit une liaison morte.
 const LATE_MS = 1500;
 
@@ -49,6 +51,9 @@ export function openPlayer(root, pin) {
 	let stopTimer = null;
 	// Le classement déplié le reste si une correction arrive.
 	let isBoardOpen = false;
+	// Bilan ouvert, et questions dépliées : gardés quand l'animateur corrige une réponse.
+	let isReportOpen = readReport();
+	const openedQuestions = new Set();
 	let avatarTimer = null;
 	// Volet ouvert dans la salle d'attente ; il le reste après une reconnexion.
 	let openPanel = null;
@@ -179,7 +184,15 @@ export function openPlayer(root, pin) {
 			if (!isWaiting) {
 				pending = null;
 			}
-			render();
+			if (view.phase !== "end" && isReportOpen) {
+				setReportOpen(false);
+			}
+			if (isReportOpen) {
+				askReport();
+			}
+			else {
+				render();
+			}
 			if (isWaiting) {
 				sendAnswer();
 			}
@@ -193,6 +206,9 @@ export function openPlayer(root, pin) {
 		}
 		else if (message?.t === "progress" && view?.phase === "question" && view.index === message.index && view.choices) {
 			root.querySelector(".player-status").textContent = progressText(message);
+		}
+		else if (message?.t === "report" && view?.phase === "end" && isReportOpen) {
+			showReport(message.report);
 		}
 		else if (message?.t === "refused") {
 			refuse(message.reason);
@@ -251,6 +267,7 @@ export function openPlayer(root, pin) {
 				h("div", { class: "avatar-final" }, avatar(view.avatar)),
 				h("p", { class: `final-rank rank-${view.rank}` }, ordinal(view.rank)),
 				h("p", {}, `sur ${plural(view.playerCount, "joueur")}, avec ${plural(view.score, "point")}`),
+				reportButton(),
 				h("button", { class: "button quiet", onclick: leave }, "Quitter la salle")));
 		}
 		else {
@@ -334,8 +351,64 @@ export function openPlayer(root, pin) {
 			h("h1", {}, isOnPodium ? `Bravo, tu finis ${ordinal(view.rank)} !` : `Tu finis ${ordinal(view.rank)}`),
 			isOnPodium ? null : h("p", {}, plural(view.score, "point")),
 			podium(view.board),
+			reportButton(),
 			view.board.length > 3 ? [toggle, all] : null,
 			h("button", { class: "link", onclick: leave }, "Quitter la salle")));
+	}
+
+	// --- Bilan, à la fin
+
+	function setReportOpen(isOpen) {
+		isReportOpen = isOpen;
+		if (!isOpen) {
+			openedQuestions.clear();
+		}
+		try {
+			sessionStorage.setItem(REPORT, isOpen ? pin : "");
+		}
+		catch {
+			// Stockage refusé : un rechargement ramène au podium.
+		}
+	}
+
+	function readReport() {
+		try {
+			return sessionStorage.getItem(REPORT) === pin;
+		}
+		catch {
+			return false;
+		}
+	}
+
+	/** Hors connexion, la demande repart avec la vue reçue au retour. */
+	function askReport() {
+		link?.send({ t: "report" });
+		probe();
+	}
+
+	const reportButton = () => {
+		const button = h("button", { class: "button primary big", onclick: () => {
+			button.disabled = true;
+			button.textContent = "Chargement…";
+			setReportOpen(true);
+			askReport();
+		} }, "Bilan de la partie");
+		return button;
+	};
+
+	function showReport(report) {
+		const isUpdate = Boolean(root.querySelector(".player-report"));
+		show(h("div", { class: "player-report" }, corrections(), renderPlayerReport(report, {
+			opened: openedQuestions,
+			onBack: () => {
+				setReportOpen(false);
+				render();
+				window.scrollTo(0, 0);
+			}
+		})));
+		if (!isUpdate) {
+			window.scrollTo(0, 0);
+		}
 	}
 
 	// --- Étapes communes
