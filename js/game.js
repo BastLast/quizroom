@@ -15,6 +15,8 @@ const AUTO_SCORES_MS = 6000;
 const GRACE_MS = 400;
 
 export const DEFAULT_OPTIONS = {
+	// Sans télé ni projecteur : chaque téléphone affiche tout ce qu'il faut pour suivre.
+	phonesOnly: false,
 	shuffleQuestions: false,
 	shuffleAnswers: false,
 	speedBonus: true,
@@ -39,6 +41,10 @@ export function computePoints(points, elapsedMs, durationMs, speedBonus) {
 export class Game {
 	constructor(quiz, options = {}, now = Date.now) {
 		this.options = { ...DEFAULT_OPTIONS, ...options };
+		if (this.options.phonesOnly) {
+			this.options.textOnPhones = true;
+			this.options.hideChoices = false;
+		}
 		this.now = now;
 		this.title = quiz.title;
 		const questions = this.options.shuffleQuestions ? shuffled(quiz.questions) : quiz.questions;
@@ -277,8 +283,24 @@ export class Game {
 		return counts;
 	}
 
-	get answeredCount() {
-		return [...this.players.values()].filter(player => player.answers[this.index]).length;
+	/** Combien ont répondu, parmi ceux qui jouent encore cette question. */
+	progress() {
+		const players = [...this.players.values()];
+		return {
+			answered: players.filter(player => player.answers[this.index]).length,
+			count: players.filter(player => player.online || player.answers[this.index]).length
+		};
+	}
+
+	/** Joueurs de la salle d'attente, tels que les autres les voient. */
+	crowd() {
+		return [...this.players.values()].map(({ id, name, avatar, online }) => ({ id, name, avatar, online }));
+	}
+
+	/** Places gagnées ou perdues avec la dernière question. */
+	moveOf(player, rank) {
+		const before = other => other.score - (other.answers[this.index]?.gained ?? 0);
+		return 1 + [...this.players.values()].filter(other => before(other) > before(player)).length - rank;
 	}
 
 	/** Classement ; les ex æquo partagent le même rang. */
@@ -308,6 +330,9 @@ export class Game {
 			index: this.index,
 			total: this.questions.length
 		};
+		if (this.options.phonesOnly) {
+			Object.assign(view, this.phoneView(player, ranking, place));
+		}
 		if (this.phase === "lobby" || this.phase === "end") {
 			return view;
 		}
@@ -332,6 +357,31 @@ export class Game {
 			view.streak = player.streak;
 			view.explanation = question.explanation;
 			view.ahead = place > 0 ? { name: ranking[place - 1].player.name, gap: ranking[place - 1].player.score - player.score } : null;
+		}
+		return view;
+	}
+
+	/** Ce que le grand écran montrerait, réduit à l'utile pour un téléphone. */
+	phoneView(player, ranking, place) {
+		const row = ({ player: other, rank }, position) => ({ position, rank, name: other.name, avatar: other.avatar, score: other.score, isMe: other === player });
+		const view = { phonesOnly: true };
+		if (this.phase === "lobby") {
+			view.crowd = this.crowd();
+		}
+		else if (this.phase === "question" && player.answers[this.index]) {
+			view.progress = this.progress();
+		}
+		else if (this.phase === "reveal") {
+			view.found = [...this.players.values()].filter(other => other.answers[this.index]?.ok).length;
+			view.present = this.progress().count;
+		}
+		else if (this.phase === "scores") {
+			// Le haut du classement, puis le joueur entre ses deux voisins.
+			view.board = ranking.map(row).filter(({ position }) => position < 3 || Math.abs(position - place) <= 1);
+			view.move = this.index > 0 ? this.moveOf(player, ranking[place].rank) : 0;
+		}
+		else if (this.phase === "end") {
+			view.board = ranking.map(row);
 		}
 		return view;
 	}

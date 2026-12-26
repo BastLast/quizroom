@@ -219,3 +219,87 @@ test("la vue de l'hôte cache les jetons, et la correction jusqu'à la fin", () 
 	assert.equal(game.hostView().question.answers[1].correct, true);
 	assert.ok(!JSON.stringify([view, game.hostView()]).includes("jeton-secret"));
 });
+
+const startPhones = names => {
+	game = create({ phonesOnly: true, textOnPhones: false, hideChoices: true, speedBonus: false });
+	names.forEach(name => game.join(name, name));
+};
+
+test("sans grand écran, les questions s'affichent toujours sur les téléphones", () => {
+	startPhones(["A"]);
+	assert.equal(game.options.textOnPhones, true);
+	assert.equal(game.options.hideChoices, false);
+	assert.deepEqual(game.viewFor("A").crowd, [{ id: 1, name: "A", avatar: game.players.get("A").avatar, online: true }]);
+});
+
+test("sans grand écran, ni correction, ni jeton, ni choix des autres avant la fin", () => {
+	startPhones(["jeton-a", "jeton-b", "jeton-c"]);
+	game.nextQuestion();
+	assert.equal("progress" in game.viewFor("jeton-a"), false);
+	game.openAnswers();
+	game.submit("jeton-b", [1]);
+	assert.equal("progress" in game.viewFor("jeton-a"), false);
+	assert.deepEqual(game.viewFor("jeton-b").progress, { answered: 1, count: 3 });
+	for (const token of game.players.keys()) {
+		const { text, answers, choices, ...view } = game.viewFor(token);
+		assert.doesNotMatch(JSON.stringify(view), /"token"|"correct"|"found"|"board"|Parce que|"ok"/);
+		assert.deepEqual(choices, token === "jeton-b" ? [1] : null);
+	}
+	game.closeAnswers();
+	assert.equal(game.viewFor("jeton-a").found, 1);
+	assert.equal(game.viewFor("jeton-a").present, 3);
+	assert.equal("board" in game.viewFor("jeton-a"), false);
+});
+
+test("un joueur parti ne fausse pas le décompte", () => {
+	startPhones(["A", "B", "C"]);
+	ask();
+	game.submit("A", [1]);
+	game.disconnect("C", true);
+	assert.deepEqual(game.progress(), { answered: 1, count: 2 });
+	game.disconnect("A", true);
+	assert.deepEqual(game.progress(), { answered: 1, count: 2 });
+});
+
+test("classement réduit : le haut, puis le joueur entre ses voisins, sans doublon", () => {
+	startPhones([..."ABCDEFGH"]);
+	ask();
+	game.closeAnswers();
+	[..."ABCDEFGH"].forEach((token, index) => {
+		game.players.get(token).score = 800 - index * 100;
+	});
+	game.showScores();
+	const places = token => game.viewFor(token).board.map(row => row.position + 1);
+	assert.deepEqual(places("A"), [1, 2, 3]);
+	assert.deepEqual(places("C"), [1, 2, 3, 4]);
+	assert.deepEqual(places("F"), [1, 2, 3, 5, 6, 7]);
+	assert.deepEqual(places("H"), [1, 2, 3, 7, 8]);
+	assert.deepEqual(game.viewFor("F").board.filter(row => row.isMe).map(row => row.name), ["F"]);
+	assert.doesNotMatch(JSON.stringify(game.viewFor("F")), /token/);
+	game.finish();
+	assert.equal(game.viewFor("F").board.length, 8);
+});
+
+test("évolution de place, à partir de la deuxième question", () => {
+	startPhones(["A", "B", "C"]);
+	ask();
+	game.submit("A", [1]);
+	game.closeAnswers();
+	game.showScores();
+	assert.equal(game.viewFor("B").move, 0);
+	ask();
+	game.submit("B", [0, 2]);
+	game.submit("C", [0, 2]);
+	game.closeAnswers();
+	game.showScores();
+	// Trois ex æquo : personne ne recule, les deux derniers rejoignent la tête.
+	assert.deepEqual(["A", "B", "C"].map(token => game.viewFor(token).move), [0, 1, 1]);
+});
+
+test("avec un grand écran, la vue des joueurs ne contient rien de plus", () => {
+	for (const step of ["nextQuestion", "openAnswers", "closeAnswers", "showScores", "finish"]) {
+		game[step]();
+		const keys = Object.keys(game.viewFor("A"));
+		assert.deepEqual(keys.filter(key => ["phonesOnly", "crowd", "progress", "found", "present", "board", "move"].includes(key)), []);
+	}
+});

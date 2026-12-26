@@ -18,6 +18,13 @@ const OPTION_LABELS = {
 	autoAdvance: ["Enchaîner tout seul", "La correction, le classement et la question suivante défilent sans clic."]
 };
 
+// Réglages sans objet quand chacun suit sur son téléphone.
+const SCREEN_ONLY = new Set(["textOnPhones", "hideChoices"]);
+const DISPLAYS = [
+	[false, "Sur un grand écran", "Télé ou projecteur : la question et le classement s'y affichent pour tout le monde."],
+	[true, "Chacun son téléphone", "Sans télé : questions, résultats et podium arrivent sur chaque téléphone."]
+];
+
 const isEmpty = quiz => quiz.questions.every(question => !question.text && !question.image && question.answers.every(answer => !answer.text));
 const newQuiz = () => ({ title: "", questions: [emptyQuestion()] });
 
@@ -327,8 +334,20 @@ export async function openEditor(root, { onStart }) {
 			options[key] = input.checked;
 			changed();
 		} });
-		return h("label", { class: "option" }, input, h("span", {}, label, hint ? h("small", {}, hint) : null));
+		return h("label", { class: "option", hidden: options.phonesOnly && SCREEN_ONLY.has(key), "data-option": key }, input, h("span", {}, label, hint ? h("small", {}, hint) : null));
 	});
+
+	const displayField = h("fieldset", { class: "display-field" },
+		h("legend", {}, "Où suit-on la partie ?"),
+		DISPLAYS.map(([value, label, hint]) => h("label", { class: "option" },
+			h("input", { type: "radio", name: "display", checked: options.phonesOnly === value, onchange: () => {
+				options.phonesOnly = value;
+				optionFields.forEach(field => {
+					field.hidden = value && SCREEN_ONLY.has(field.dataset.option);
+				});
+				changed();
+			} }),
+			h("span", {}, label, h("small", {}, hint)))));
 
 	const page = h("div", { class: "editor" },
 		h("header", { class: "editor-head" },
@@ -357,6 +376,7 @@ export async function openEditor(root, { onStart }) {
 			panel,
 			h("aside", { class: "launch" },
 				h("h2", {}, "Partie"),
+				displayField,
 				optionFields,
 				missing,
 				problems,

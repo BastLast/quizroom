@@ -5,9 +5,9 @@ import { openEditor } from "./editor.js";
 import { MAX_IMAGE_CHARS } from "./limits.js";
 import { Link } from "./net.js";
 import { serializeQuiz } from "./quiz.js";
+import { crowdList, formatPin, invitation, podium } from "./pieces.js";
 import { loadDraft, loadHosted, saveHosted } from "./store.js";
-import { avatar, badge, countdown, download, formatNumber, h, keepAwake, ordinal, plural, shape, toast } from "./ui.js";
-import { qrcode } from "../vendor/qrcode.mjs";
+import { avatar, badge, countdown, download, formatNumber, h, keepAwake, plural, shape, toast } from "./ui.js";
 
 const ENDINGS = {
 	closed: "La salle est fermée.",
@@ -16,33 +16,6 @@ const ENDINGS = {
 	host: "Cette salle n'est plus la tienne.",
 	abuse: "Trop de messages envoyés, la salle a coupé la liaison."
 };
-
-const formatPin = pin => `${pin.slice(0, 3)} ${pin.slice(3)}`;
-
-function qrSvg(text) {
-	const code = qrcode(0, "M");
-	code.addData(text);
-	code.make();
-	const size = code.getModuleCount();
-	let path = "";
-	for (let row = 0; row < size; row++) {
-		for (let column = 0; column < size; column++) {
-			if (code.isDark(row, column)) {
-				path += `M${column} ${row}h1v1h-1z`;
-			}
-		}
-	}
-	const namespace = "http://www.w3.org/2000/svg";
-	const svg = document.createElementNS(namespace, "svg");
-	svg.setAttribute("viewBox", `-3 -3 ${size + 6} ${size + 6}`);
-	svg.setAttribute("class", "qr");
-	svg.setAttribute("role", "img");
-	svg.setAttribute("aria-label", "QR code pour rejoindre la salle");
-	const drawing = document.createElementNS(namespace, "path");
-	drawing.setAttribute("d", path);
-	svg.append(drawing);
-	return svg;
-}
 
 export function openHost(root) {
 	let editor = null;
@@ -324,7 +297,7 @@ export function openHost(root) {
 			h("span", { class: "host-pin" }, `Salle ${formatPin(pin)}`),
 			h("div", { class: "row" },
 				lock,
-				playing ? hide : null,
+				playing && !view.options.phonesOnly ? hide : null,
 				playing ? h("button", { class: "button quiet", onclick: () => confirm("Terminer la partie maintenant et afficher le podium ?") && send({ t: "finish" }) }, "Terminer") : null,
 				h("button", { class: "button quiet", onclick: () => {
 					if (confirm("Fermer la salle ? Tous les joueurs seront déconnectés.")) {
@@ -337,21 +310,8 @@ export function openHost(root) {
 	}
 
 	function renderLobby() {
-		const link = `${location.origin}${location.pathname}#/join/${pin}`;
 		const count = h("h2", {});
-		const players = h("ul", { class: "crowd" });
-		// Seuls les joueurs qui changent sont redessinés : leur avatar saute sur place.
-		const cards = new Map();
-		const cardOf = player => {
-			const state = `${player.name} ${player.avatar} ${player.online}`;
-			if (cards.get(player.id)?.state !== state) {
-				cards.set(player.id, { state, element: h("li", { class: `guest ${player.online ? "" : "offline"}` },
-					avatar(player.avatar),
-					h("span", { class: "guest-name" }, player.name),
-					h("button", { class: "icon-button", "aria-label": `Retirer ${player.name}`, title: "Retirer", onclick: () => kick(player) }, "✕")) });
-			}
-			return cards.get(player.id).element;
-		};
+		const [players, refreshCrowd] = crowdList(kick);
 		const start = h("button", { class: "button primary big", "data-next": true, onclick: next }, "Commencer");
 		refreshLive = () => {
 			const all = view.players;
@@ -359,32 +319,15 @@ export function openHost(root) {
 			count.textContent = all.length === 0 ? "En attente des joueurs…" : plural(all.length, "joueur");
 			start.disabled = pending > 0 || !all.some(player => player.online);
 			start.textContent = pending > 0 ? `Envoi des images (${pending})…` : "Commencer";
-			players.classList.toggle("dense", all.length > 12);
-			const elements = all.map(cardOf);
-			// Remettre en place un élément relancerait son animation : on ne touche que ce qui diffère.
-			[...players.children].filter(child => !elements.includes(child)).forEach(child => child.remove());
-			elements.forEach((element, index) => players.children[index] !== element && players.insertBefore(element, players.children[index] ?? null));
+			refreshCrowd(all);
 		};
 		return h("div", { class: "lobby" },
-			h("section", { class: "door" },
-				h("p", {}, "Code de la salle"),
-				h("p", { class: "door-pin" }, formatPin(pin)),
-				qrSvg(link),
-				h("p", { class: "door-link" }, link.replace(/^https?:\/\//, "")),
-				h("button", { class: "button dark", onclick: async () => {
-					try {
-						await navigator.clipboard.writeText(link);
-						toast("Lien copié.");
-					}
-					catch {
-						toast("Copie refusée par le navigateur : sélectionne le lien à la main.", true);
-					}
-				} }, "Copier le lien")),
+			invitation(pin),
 			h("section", { class: "waiting" },
 				count,
 				players,
 				h("p", { class: "muted" }, "La partie vit sur le serveur : tu peux même fermer ton navigateur, puis revenir ici sans la perdre."),
-				start));
+				h("div", { class: "host-next" }, start)));
 	}
 
 	const picture = () => (image.id === view.question.image ? h("img", { src: image.src, alt: "" }) : "");
@@ -460,7 +403,7 @@ export function openHost(root) {
 				h("div", { class: "timer" }, h("div", { class: "timer-track" }, bar), number),
 				statement(), grid),
 			h("aside", { class: "live" }, count, list,
-				h("button", { class: "button", onclick: next }, "Arrêter le chrono")));
+				h("div", { class: "host-next" }, h("button", { class: "button", onclick: next }, "Arrêter le chrono"))));
 	}
 
 	function renderReveal() {
@@ -478,7 +421,7 @@ export function openHost(root) {
 			h("aside", { class: "live" },
 				h("h2", {}, `${winners} / ${plural(view.players.length, "bonne réponse").replace(/bonne réponses/, "bonnes réponses")}`),
 				list,
-				h("button", { class: "button primary big", "data-next": true, onclick: next }, isLast ? "Voir le podium" : "Classement")));
+				h("div", { class: "host-next" }, h("button", { class: "button primary big", "data-next": true, onclick: next }, isLast ? "Voir le podium" : "Classement"))));
 	}
 
 	function rankingTable(limit = Infinity) {
@@ -496,20 +439,13 @@ export function openHost(root) {
 		return h("div", { class: "host-scores" },
 			h("h1", {}, "Classement"),
 			table,
-			h("button", { class: "button primary big", "data-next": true, onclick: next }, "Question suivante"));
+			h("div", { class: "host-next" }, h("button", { class: "button primary big", "data-next": true, onclick: next }, "Question suivante")));
 	}
 
 	function renderEnd() {
-		const podium = ranking().slice(0, 3);
-		// Sur l'estrade : deuxième à gauche, premier au centre, troisième à droite.
-		const steps = [podium[1], podium[0], podium[2]].filter(Boolean).map(player => h("li", { class: `step step-${player.rank}` },
-			avatar(player.avatar),
-			h("strong", { class: "step-name" }, player.name),
-			h("span", {}, plural(player.score, "point")),
-			h("div", { class: "step-block" }, ordinal(player.rank))));
 		return h("div", { class: "host-end" },
 			h("h1", {}, "Podium"),
-			h("ol", { class: "podium" }, steps),
+			podium(ranking()),
 			view.players.length > 3 ? rankingTable() : null,
 			h("div", { class: "row" },
 				h("button", { class: "button primary big", "data-next": true, onclick: () => send({ t: "replay" }) }, "Rejouer avec les mêmes joueurs"),

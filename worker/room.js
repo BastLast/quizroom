@@ -178,6 +178,7 @@ export class Room extends DurableObject {
 			this.sendImage([socket], image);
 		}
 		this.refreshHosts();
+		this.refreshPhones(socket);
 	}
 
 	/** Garde avec la liaison ce qu'il faut pour se réveiller, réponse non enregistrée comprise. */
@@ -197,12 +198,14 @@ export class Room extends DurableObject {
 			this.attach(socket, game.players.get(token));
 			this.send(socket, { t: "view", view: game.viewFor(token) });
 			this.refreshHosts();
+			this.refreshPhones(socket);
 			await this.schedule();
 		}
 		else if (message.t === "avatar") {
 			if (game.setAvatar(token, message.avatar)) {
 				this.attach(socket, game.players.get(token));
 				this.refreshHosts();
+				this.refreshPhones();
 			}
 		}
 		else if (message.t === "leave") {
@@ -321,6 +324,7 @@ export class Room extends DurableObject {
 			return;
 		}
 		this.refreshHosts();
+		this.refreshPhones();
 	}
 
 	// --- Changements d'étape
@@ -419,6 +423,24 @@ export class Room extends DurableObject {
 		if (this.hosts.size > 0) {
 			const view = this.game.hostView();
 			this.hosts.forEach(socket => this.send(socket, { t: "view", view }));
+		}
+	}
+
+	/**
+	 * Sans grand écran, les téléphones suivent eux-mêmes l'arrivée des joueurs et des réponses.
+	 * Seuls ceux qui ont répondu reçoivent le décompte : les autres cherchent encore.
+	 */
+	refreshPhones(upToDate = null) {
+		const { game } = this;
+		if (!game.options.phonesOnly || !["lobby", "question"].includes(game.phase)) {
+			return;
+		}
+		const isLobby = game.phase === "lobby";
+		const message = isLobby ? { t: "crowd", crowd: game.crowd() } : { t: "progress", index: game.index, ...game.progress() };
+		for (const [token, socket] of this.players) {
+			if (socket !== upToDate && (isLobby || game.players.get(token)?.answers[game.index])) {
+				this.send(socket, message);
+			}
 		}
 	}
 

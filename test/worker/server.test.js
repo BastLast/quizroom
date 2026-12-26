@@ -290,6 +290,38 @@ test("une image déjà reçue n'est pas renvoyée à la reconnexion", async () =
 	expect(count(back)).toBe(0);
 });
 
+test("sans grand écran : arrivées et décompte en direct, seulement pour qui a répondu", async () => {
+	const game = await startGame(3, { phonesOnly: true });
+	const [ana, bob, cid] = game.players;
+	const messages = (player, type) => player.received.filter(message => message.t === type);
+	await ana.until(() => messages(ana, "crowd").at(-1)?.crowd.length === 3);
+	expect(cid.view.crowd).toHaveLength(3);
+	await openQuestion(game);
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await ana.until(peer => peer.view.progress);
+	expect(ana.view.progress).toEqual({ answered: 1, count: 3 });
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	await ana.until(() => messages(ana, "progress").length > 0);
+	expect(messages(ana, "progress").at(-1)).toEqual({ t: "progress", index: 0, answered: 2, count: 3 });
+	expect(messages(cid, "progress")).toEqual([]);
+	for (const player of game.players) {
+		expect(JSON.stringify(player.received)).not.toMatch(/"correct"|"found"|0000000/);
+	}
+	cid.send({ t: "answer", index: 0, choices: [1] });
+	await cid.until(peer => peer.view.phase === "reveal");
+	expect(cid.view.found).toBe(2);
+});
+
+test("avec un grand écran, les joueurs ne reçoivent aucun message de suivi", async () => {
+	const game = await startGame(2);
+	await openQuestion(game);
+	game.players[0].send({ t: "answer", index: 0, choices: [1] });
+	await game.host.until(peer => peer.view.players.some(player => player.choices));
+	for (const player of game.players) {
+		expect(player.received.filter(message => ["crowd", "progress"].includes(message.t))).toEqual([]);
+	}
+});
+
 test("exclusion, verrouillage et salle pleine", async () => {
 	const { pin, host, players: [ana] } = await startGame(2);
 	host.send({ t: "kick", id: host.view.players[0].id });

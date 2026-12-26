@@ -4,6 +4,7 @@ import { avatarEditor, loadAvatar } from "./avatar-editor.js";
 import { cleanName } from "./game.js";
 import { AVATAR_SEND_MS, MAX_NAME_LENGTH, PROBE_IMAGE_MS, PROBE_MS } from "./limits.js";
 import { Link } from "./net.js";
+import { crowdList, formatPin, invitation, podium } from "./pieces.js";
 import { isDirectImage } from "./quiz.js";
 import { loadSession, readItem, saveSession, writeItem } from "./store.js";
 import { avatar, countdown, formatNumber, h, keepAwake, ordinal, plural, shape } from "./ui.js";
@@ -47,12 +48,15 @@ export function openPlayer(root, pin) {
 	let pending = null;
 	let stopTimer = null;
 	let avatarTimer = null;
+	// Volet ouvert dans la salle d'attente ; il le reste après une reconnexion.
+	let openPanel = null;
+	let refreshCrowd = () => {};
 	const releaseScreen = keepAwake();
 
 	const show = (...content) => {
 		stopTimer?.();
 		stopTimer = null;
-		root.replaceChildren(h("div", { class: "player stage" }, ...content));
+		root.replaceChildren(h("div", { class: `player stage ${view?.phonesOnly ? "phones" : ""}` }, ...content));
 	};
 
 	function stop() {
@@ -106,7 +110,7 @@ export function openPlayer(root, pin) {
 				}
 			}
 		},
-			h("p", { class: "pin-tag" }, `Salle ${pin.slice(0, 3)} ${pin.slice(3)}`),
+			h("p", { class: "pin-tag" }, `Salle ${formatPin(pin)}`),
 			h("label", { for: "name" }, "Ton pseudo"),
 			name,
 			h("p", { class: "form-error", role: "alert" }, problem),
@@ -182,12 +186,22 @@ export function openPlayer(root, pin) {
 			image = { id: message.id, src: message.src };
 			root.querySelector(".player-image")?.replaceChildren(picture());
 		}
+		else if (message?.t === "crowd" && view?.phase === "lobby") {
+			refreshCrowd(message.crowd);
+		}
+		else if (message?.t === "progress" && view?.phase === "question" && view.index === message.index && view.choices) {
+			root.querySelector(".player-status").textContent = progressText(message);
+		}
 		else if (message?.t === "refused") {
 			refuse(message.reason);
 		}
 	}
 
 	const picture = () => (image.id === view.image ? h("img", { src: image.src, alt: "" }) : "");
+
+	const progressText = ({ answered, count }) => (answered < count ? `${answered} sur ${count} ${answered > 1 ? "ont" : "a"} répondu` : "Tout le monde a répondu");
+
+	const step = () => h("p", { class: "player-step" }, `Question ${view.index + 1} sur ${view.total}`);
 
 	const header = () => h("header", { class: "player-bar" },
 		avatar(view.avatar),
@@ -201,7 +215,10 @@ export function openPlayer(root, pin) {
 	];
 
 	function render() {
-		if (view.phase === "lobby") {
+		if (view.phonesOnly && ["lobby", "ready", "scores", "end"].includes(view.phase)) {
+			({ lobby: renderCrowd, ready: renderReady, scores: renderScores, end: renderPodium })[view.phase]();
+		}
+		else if (view.phase === "lobby") {
 			show(header(), h("div", { class: "player-center" },
 				h("h1", {}, "Tu es dans la salle !"),
 				h("p", {}, `${view.title}. La partie commence dès que l'animateur la lance.`),
@@ -234,12 +251,87 @@ export function openPlayer(root, pin) {
 		}
 	}
 
+	// --- Sans grand écran : une seule information forte par étape.
+
+	function renderCrowd() {
+		const count = h("h1", { role: "status" });
+		const [list, refreshList] = crowdList();
+		refreshCrowd = crowd => {
+			count.textContent = `${plural(crowd.length, "joueur")} dans la salle`;
+			refreshList(crowd);
+		};
+		refreshCrowd(view.crowd);
+		const panel = h("div", { class: "panel" });
+		const panels = {
+			avatar: ["Mon avatar", () => avatarEditor({ onChange: sendAvatar })],
+			invite: ["Inviter quelqu'un", () => invitation(pin)]
+		};
+		const buttons = Object.entries(panels).map(([key, [label]]) => h("button", { class: "button quiet", "data-panel": key, onclick: () => open(openPanel === key ? null : key) }, label));
+		function open(key) {
+			openPanel = key;
+			buttons.forEach(button => button.setAttribute("aria-expanded", String(button.dataset.panel === key)));
+			panel.replaceChildren(...(key ? [panels[key][1]()] : []));
+		}
+		open(openPanel);
+		show(header(), h("div", { class: "player-crowd" },
+			count,
+			h("p", {}, "L'animateur va lancer la partie."),
+			h("div", { class: "row" }, buttons),
+			panel,
+			list,
+			h("button", { class: "link", onclick: leave }, "Quitter la salle")));
+		if (view.avatar !== loadAvatar()) {
+			sendAvatar();
+		}
+	}
+
+	function renderReady() {
+		const number = h("span", { class: "ready-number" });
+		show(h("div", { class: "player-center" }, step(), statement(), number));
+		startTimer({ number });
+	}
+
+	/** Les lignes du classement ; un trait marque les places sautées. */
+	const board = rows => h("ol", { class: "ranking" }, rows.map((row, index) => h("li", {
+		class: `${row.isMe ? "me" : ""} ${index > 0 && row.position > rows[index - 1].position + 1 ? "after-gap" : ""}`, "aria-current": row.isMe ? "true" : null
+	},
+		h("span", { class: "rank" }, String(row.rank)),
+		avatar(row.avatar),
+		h("span", { class: "live-name" }, row.name),
+		h("strong", {}, formatNumber(row.score)))));
+
+	function renderScores() {
+		const { move } = view;
+		show(h("div", { class: "player-center" },
+			h("h1", {}, `Tu es ${ordinal(view.rank)}`),
+			move ? h("p", { class: move > 0 ? "move-up" : "" }, move > 0 ? `▲ ${plural(move, "place")} de mieux` : `▼ ${plural(-move, "place")} de moins`) : null,
+			board(view.board)));
+	}
+
+	function renderPodium() {
+		const isOnPodium = view.board.slice(0, 3).some(row => row.isMe);
+		const all = h("div", { class: "panel", hidden: true }, board(view.board));
+		const toggle = h("button", { class: "button quiet", "aria-expanded": "false", onclick: () => {
+			all.hidden = !all.hidden;
+			toggle.setAttribute("aria-expanded", String(!all.hidden));
+			toggle.textContent = all.hidden ? "Voir tout le classement" : "Replier le classement";
+		} }, "Voir tout le classement");
+		show(h("div", { class: "player-center" },
+			h("h1", {}, isOnPodium ? `Bravo, tu finis ${ordinal(view.rank)} !` : `Tu finis ${ordinal(view.rank)}`),
+			isOnPodium ? null : h("p", {}, plural(view.score, "point")),
+			podium(view.board),
+			view.board.length > 3 ? [toggle, all] : null,
+			h("button", { class: "link", onclick: leave }, "Quitter la salle")));
+	}
+
+	// --- Étapes communes
+
 	function renderQuestion() {
 		const number = h("strong", { class: "timer-number" });
 		const bar = h("div", { class: "timer-fill" });
 		const picked = new Set(view.choices ?? pending?.choices ?? []);
 		const done = view.choices !== null || pending !== null;
-		const status = h("p", { class: "player-status", role: "status" }, view.choices ? "Réponse envoyée. Attends les autres." : pending ? "Envoi…" : view.multiple ? "Plusieurs réponses possibles." : "Choisis une réponse.");
+		const status = h("p", { class: "player-status", role: "status" }, view.choices ? (view.progress ? progressText(view.progress) : "Réponse envoyée. Attends les autres.") : pending ? "Envoi…" : view.multiple ? "Plusieurs réponses possibles." : "Choisis une réponse.");
 		const buttons = view.answers.map((text, index) => h("button", {
 			class: `answer answer-${index} ${text ? "" : "only-shape"}`, "aria-pressed": String(picked.has(index)), disabled: done, onclick: () => pick(index)
 		}, shape(index), text ? h("span", {}, text) : null));
@@ -267,11 +359,11 @@ export function openPlayer(root, pin) {
 			status.textContent = sendAnswer() ? "Envoi…" : "Réponse gardée, elle part dès le retour de la connexion.";
 		}
 
-		show(header(),
+		show(view.phonesOnly ? step() : header(),
 			h("div", { class: "timer" }, h("div", { class: "timer-track" }, bar), number),
 			h("div", { class: "player-statement" }, statement()),
 			status,
-			h("div", { class: "player-answers" }, buttons),
+			h("div", { class: `player-answers ${buttons.length > 4 ? "many" : ""}` }, buttons),
 			validate);
 		startTimer({
 			number,
@@ -297,11 +389,18 @@ export function openPlayer(root, pin) {
 		show(header(), h("div", { class: `player-center result ${view.ok ? "result-ok" : "result-ko"}`, role: "status" },
 			h("h1", {}, verdict),
 			h("p", { class: "gain" }, `+${formatNumber(view.gained)}`),
-			view.streak > 1 ? h("p", {}, `${view.streak} bonnes réponses d'affilée`) : null,
-			view.ok ? null : [h("p", { class: "muted" }, view.correct.length > 1 ? "Il fallait choisir" : "La bonne réponse"), h("ul", { class: "right-answers" }, right)],
+			view.streak > 1 && !view.phonesOnly ? h("p", {}, `${view.streak} bonnes réponses d'affilée`) : null,
+			view.ok && !view.phonesOnly ? null : [view.ok ? null : h("p", { class: "muted" }, view.correct.length > 1 ? "Il fallait choisir" : "La bonne réponse"), h("ul", { class: "right-answers" }, right)],
 			view.explanation ? h("p", { class: "explanation" }, view.explanation) : null,
-			h("p", { class: "place" }, `${ordinal(view.rank)} sur ${view.playerCount}`,
+			view.phonesOnly ? h("p", { class: "place" }, foundText()) : h("p", { class: "place" }, `${ordinal(view.rank)} sur ${view.playerCount}`,
 				view.ahead?.gap > 0 ? `, à ${plural(view.ahead.gap, "point")} de ${view.ahead.name}` : "")));
+	}
+
+	function foundText() {
+		if (view.found === 0) {
+			return "Personne n'a trouvé";
+		}
+		return view.found === view.present ? "Tout le monde a trouvé" : `${view.found} sur ${view.present} ${view.found > 1 ? "ont" : "a"} trouvé`;
 	}
 
 	function leave() {

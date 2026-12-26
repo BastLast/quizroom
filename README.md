@@ -42,6 +42,13 @@ Importe le JSON et ses images ensemble, par sélection multiple ou glisser-dépo
 
 Un exemple complet se trouve dans [`public/examples`](public/examples).
 
+## Avec ou sans grand écran
+
+Le réglage « Où suit-on la partie ? » se choisit avant d'ouvrir la salle :
+
+- **Sur un grand écran** : la télé ou le projecteur affiche l'écran de l'animateur, les téléphones servent surtout à répondre.
+- **Chacun son téléphone** : sans télé, chaque téléphone affiche les joueurs présents, la question et son image, le nombre de réponses reçues, la correction, le classement autour du joueur, puis le podium.
+
 ## Fonctionnement
 
 Tout tourne sur Cloudflare, dans l'offre gratuite :
