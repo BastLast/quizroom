@@ -121,9 +121,9 @@ export function openPlayer(root, pin) {
 			h("label", { for: "name" }, "Ton pseudo"),
 			name,
 			h("p", { class: "form-error", role: "alert" }, problem),
-			avatarEditor(),
-			h("div", { class: "join-actions" },
-				h("button", { class: "button primary big" }, "Entrer")),
+			h("button", { class: "button primary big" }, "Entrer"),
+			// L'atelier d'avatar attend dans la salle : personne ne doit retarder la partie pour le sien.
+			h("p", { class: "muted" }, "Tu pourras changer de personnage une fois dans la salle."),
 			h("a", { href: "#/" }, "Changer de salle")));
 		if (!name.value) {
 			name.focus();

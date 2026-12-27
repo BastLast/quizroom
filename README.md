@@ -91,7 +91,7 @@ Une réponse donnée pendant une coupure part au retour du réseau, si la questi
 
 ## Avatars
 
-Chacun compose sa bestiole avant d'entrer ou dans la salle d'attente. Un avatar est un code de six caractères, un par pièce ; tous les dessins sont dans [`js/avatar.js`](js/avatar.js), rien n'est envoyé par les joueurs.
+Chacun entre avec une bestiole tirée au sort, puis la retouche dans la salle d'attente s'il le veut. Un avatar est un code de six caractères, un par pièce ; tous les dessins sont dans [`js/avatar.js`](js/avatar.js), rien n'est envoyé par les joueurs.
 
 ## Garde-fous
 

@@ -172,7 +172,6 @@ h1.player-question { font-size: clamp(1.25rem, 5.5vw, 1.9rem); overflow-wrap: an
 .avatar-choice .avatar { width: 100%; }
 .avatar-choice[aria-pressed="true"] { border-color: var(--lamp); }
 .avatar-final .avatar { width: 9rem; }
-.join-actions { position: sticky; bottom: 0; display: grid; padding-block: .75rem; background: var(--night); }
 
 /* Chrono */
 .timer { display: flex; align-items: center; gap: 1rem; }
