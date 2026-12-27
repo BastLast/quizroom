@@ -56,13 +56,15 @@ Le réglage « Où suit-on la partie ? » se choisit avant d'ouvrir la salle :
 
 Quand une question a une `revealImage`, elle remplace l'image de l'énoncé sur l'écran de l'animateur pendant la correction. Les téléphones la montrent aussi en mode « Chacun son téléphone », ou sur grand écran si « Questions sur les téléphones » est coché. Avant la correction, aucun joueur ne la reçoit ni ne sait qu'elle existe. Si elle manque, la partie se joue sans elle.
 
-## Corriger une réponse
+## Corriger ou annuler une question
 
-L'animateur s'est trompé en écrivant le quiz ? « Corriger la réponse » est proposé pendant la correction, au classement et sur chaque question du bilan. La fenêtre annonce combien de joueurs gagnent ou perdent des points avant de valider.
+L'animateur s'est trompé en écrivant le quiz ? « Corriger ou annuler » est proposé pendant la correction, au classement et sur chaque question du bilan. La fenêtre annonce combien de joueurs gagnent ou perdent des points avant de valider.
 
 Toute la partie est alors recomptée depuis les réponses enregistrées : points, séries, rangs, bilan et CSV. Les joueurs dont le score change le lisent aussitôt, ou à leur retour s'ils étaient déconnectés. Si une question à réponse unique reçoit plusieurs bonnes réponses, chacune compte juste ; une question à réponses multiples exige toujours l'ensemble exact.
 
-La correction vaut aussi pour « Rejouer » et pour le quiz gardé dans l'éditeur, si la question y est reconnue. L'enchaînement automatique attend la fin de la correction, deux minutes au plus si l'animateur disparaît.
+La correction vaut aussi pour « Rejouer » et pour le quiz gardé dans l'éditeur, si la question y est reconnue. Une question ratée peut aussi être annulée, comme si elle n'avait jamais été posée : plus de points pour personne, les séries continuent et le bilan ne la compte pas. L'annulation se défait au même endroit. Elle ne vaut que pour la partie en cours : le quiz et « Rejouer » gardent la question.
+
+L'enchaînement automatique attend la fin de la correction, deux minutes au plus si l'animateur disparaît.
 
 ## Bilan de la partie
 
@@ -71,6 +73,8 @@ Après le podium, l'animateur ouvre « Bilan de la partie » : chiffres clés, r
 Seules les questions menées jusqu'à la correction comptent, et un joueur arrivé en cours n'est pas pénalisé pour les précédentes. Le bilan reste disponible, même après un rechargement, jusqu'à « Rejouer » ou la fermeture de la salle.
 
 Chaque joueur a aussi le sien à la fin, avec le même bouton : ses chiffres, ses réponses question par question et le pourcentage de la salle qui a trouvé. Rien n'y dit ce que les autres ont répondu. Les récompenses n'y apparaissent que lorsque l'animateur clique sur « Montrer les récompenses aux joueurs », pour qu'il puisse les annoncer d'abord.
+
+Sur grand écran, chaque téléphone ne montre à la fin que la place du joueur. « Partager le classement aux joueurs », sur le podium de l'animateur, y affiche le podium et le classement complet.
 
 ## Fonctionnement
 

@@ -1,4 +1,4 @@
-// Fenêtre de l'animateur pour changer la bonne réponse d'une question déjà jouée.
+// Fenêtre de l'animateur pour changer la bonne réponse d'une question déjà jouée, ou l'annuler.
 
 import { badge, h, keyOf, plural } from "./ui.js";
 
@@ -31,6 +31,13 @@ export function openFix({ index, keepsWaiting, onReview, onPreview, onApply, onC
 	const body = h("div", { class: "fix-answers" }, h("p", { role: "status" }, "Chargement…"));
 	const statement = h("p", { class: "fix-question" });
 	const hint = h("p", { class: "muted" });
+	const voidBox = h("input", { type: "checkbox", disabled: true, onchange: () => {
+		// Annuler remplace la correction : les cases reviennent à ce que dit la salle.
+		boxes.forEach((box, choice) => {
+			box.checked = questions[index].answers[choice].correct;
+		});
+		check();
+	} });
 	const effect = h("p", { class: "fix-effect", role: "status" });
 	const apply = h("button", { class: "button primary", disabled: true }, "Appliquer");
 	const dialog = h("dialog", { class: "fix", "aria-labelledby": "fix-title", onclose: () => {
@@ -41,23 +48,27 @@ export function openFix({ index, keepsWaiting, onReview, onPreview, onApply, onC
 		event.preventDefault();
 		apply.disabled = true;
 		effect.textContent = "Correction en cours…";
-		onApply(index, picked());
+		onApply(index, picked(), voidBox.checked);
 	} },
-		h("h2", { id: "fix-title" }, "Corriger la réponse"),
+		h("h2", { id: "fix-title" }, "Corriger ou annuler"),
 		picker,
 		statement,
 		hint,
 		body,
+		h("label", { class: "fix-void" }, voidBox, h("span", {}, "Annuler cette question", h("small", {}, "Comme si elle n'avait jamais été posée : elle ne compte pour personne."))),
 		effect,
 		h("div", { class: "row" },
-			h("button", { class: "button", type: "button", onclick: () => dialog.close() }, "Annuler"),
+			h("button", { class: "button", type: "button", onclick: () => dialog.close() }, "Fermer"),
 			apply)));
 
 	const picked = () => boxes.flatMap((box, choice) => (box.checked ? [choice] : []));
-	const isUnchanged = () => boxes.every((box, choice) => box.checked === questions[index].answers[choice].correct);
+	const isUnchanged = () => voidBox.checked === questions[index].isVoid && boxes.every((box, choice) => box.checked === questions[index].answers[choice].correct);
 
 	function check() {
 		apply.disabled = true;
+		boxes.forEach(box => {
+			box.disabled = voidBox.checked;
+		});
 		if (picked().length === 0) {
 			effect.textContent = "Coche au moins une bonne réponse.";
 		}
@@ -66,12 +77,14 @@ export function openFix({ index, keepsWaiting, onReview, onPreview, onApply, onC
 		}
 		else {
 			effect.textContent = "Calcul…";
-			onPreview(index, picked());
+			onPreview(index, picked(), voidBox.checked);
 		}
 	}
 
 	function showQuestion() {
-		const { text, multiple, answers } = questions[index];
+		const { text, multiple, answers, isVoid } = questions[index];
+		voidBox.disabled = false;
+		voidBox.checked = isVoid;
 		statement.textContent = text || "Question en image";
 		hint.textContent = multiple
 			? "Question à plusieurs réponses : il faut les avoir toutes trouvées pour marquer."
@@ -106,7 +119,7 @@ export function openFix({ index, keepsWaiting, onReview, onPreview, onApply, onC
 			showQuestion();
 		},
 		preview(message) {
-			if (questions && message.index === index && message.correct.join() === picked().join()) {
+			if (questions && message.index === index && message.isVoid === voidBox.checked && message.correct.join() === picked().join()) {
 				effect.textContent = describeEffect(message);
 				apply.disabled = false;
 			}

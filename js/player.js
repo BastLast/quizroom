@@ -178,6 +178,8 @@ export function openPlayer(root, pin) {
 
 	function receive(message) {
 		if (message?.t === "view") {
+			// L'animateur vient de partager le classement : il s'ouvre tout seul, et se replie si on veut.
+			isBoardOpen = message.view.phase === "end" && (isBoardOpen || Boolean(message.view.isRankingShared && !view?.isRankingShared));
 			view = message.view;
 			saveSession({ pin, token });
 			const isWaiting = view.phase === "question" && view.choices === null && pending?.index === view.index;
@@ -232,8 +234,8 @@ export function openPlayer(root, pin) {
 		h("span", { class: "score" }, `${formatNumber(view.score)} pts`));
 
 	/** Ce que l'animateur a changé au score depuis la dernière question. */
-	const corrections = () => (view.fixes?.length > 0 ? h("div", { class: "corrections", role: "status" }, view.fixes.map(({ number, change }) => h("p", {},
-		`L'animateur a corrigé la question ${number} : `, h("strong", {}, change > 0 ? `+${plural(change, "point")}` : `${plural(-change, "point")} en moins`)))) : null);
+	const corrections = () => (view.fixes?.length > 0 ? h("div", { class: "corrections", role: "status" }, view.fixes.map(({ number, change, isVoid }) => h("p", {},
+		`L'animateur a ${isVoid ? "annulé" : "corrigé"} la question ${number} : `, h("strong", {}, change > 0 ? `+${plural(change, "point")}` : `${plural(-change, "point")} en moins`)))) : null);
 
 	const illustration = () => (view.image ? h("div", { class: "player-image" }, picture()) : null);
 
@@ -243,16 +245,15 @@ export function openPlayer(root, pin) {
 	];
 
 	function render() {
-		if (view.phonesOnly && ["lobby", "ready", "scores", "end"].includes(view.phase)) {
-			({ lobby: renderCrowd, ready: renderReady, scores: renderScores, end: renderPodium })[view.phase]();
+		if (view.phonesOnly && ["lobby", "ready", "scores"].includes(view.phase)) {
+			({ lobby: renderCrowd, ready: renderReady, scores: renderScores })[view.phase]();
 		}
 		else if (view.phase === "lobby") {
 			show(header(), h("div", { class: "player-center" },
 				h("h1", {}, "Tu es dans la salle !"),
 				h("p", {}, `${view.title}. La partie commence dès que l'animateur la lance.`),
 				avatarEditor({ onChange: sendAvatar }),
-				h("p", { class: "muted" }, "Si ta connexion coupe, reviens sur le site : ta place est gardée."),
-				h("button", { class: "button quiet", onclick: leave }, "Quitter la salle")));
+				h("p", { class: "muted" }, "Si ta connexion coupe, reviens sur le site : ta place est gardée.")));
 			// Une retouche perdue dans une coupure ou au lancement de la partie précédente repart ici.
 			if (view.avatar !== loadAvatar()) {
 				sendAvatar();
@@ -265,6 +266,9 @@ export function openPlayer(root, pin) {
 		}
 		else if (view.phase === "question") {
 			renderQuestion();
+		}
+		else if (view.phase === "end" && view.board) {
+			renderPodium();
 		}
 		else if (view.phase === "end") {
 			show(header(), h("div", { class: "player-center" },
@@ -308,8 +312,7 @@ export function openPlayer(root, pin) {
 			h("p", {}, "L'animateur va lancer la partie."),
 			h("div", { class: "row" }, buttons),
 			panel,
-			list,
-			h("button", { class: "link", onclick: leave }, "Quitter la salle")));
+			list));
 		if (view.avatar !== loadAvatar()) {
 			sendAvatar();
 		}
@@ -477,6 +480,14 @@ export function openPlayer(root, pin) {
 	}
 
 	function renderResult() {
+		if (view.isVoid) {
+			show(header(), corrections(), h("div", { class: `player-center result ${view.isRevealImage ? "with-photo" : ""}`, role: "status" },
+				h("h1", {}, "Question annulée"),
+				h("p", {}, "Elle ne compte pour personne."),
+				view.isRevealImage ? illustration() : null,
+				h("p", { class: "place" }, `${ordinal(view.rank)} sur ${view.playerCount}`)));
+			return;
+		}
 		const answered = view.choices !== null;
 		const verdict = view.ok ? "Bonne réponse" : answered ? "Mauvaise réponse" : "Pas de réponse";
 		const right = view.correct.map(index => h("li", {}, badge(keyOf(index)), view.answers[index]));
@@ -501,10 +512,8 @@ export function openPlayer(root, pin) {
 
 	function leave() {
 		link?.send({ t: "leave" });
-		// En pleine partie, on peut changer d'avis ; avant ou après, il n'y a rien à reprendre.
-		if (["lobby", "end"].includes(view.phase)) {
-			saveSession(null);
-		}
+		// Proposé seulement à la fin : il n'y a plus rien à reprendre.
+		saveSession(null);
 		// Laisse le message partir avant de couper la liaison.
 		const leaving = link;
 		link = null;

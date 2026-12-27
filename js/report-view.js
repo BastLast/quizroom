@@ -7,7 +7,8 @@ const STATES = {
 	ok: ["✓", "juste"],
 	ko: ["✗", "faux"],
 	none: ["–", "sans réponse"],
-	absent: ["·", "posée avant son arrivée"]
+	absent: ["·", "posée avant son arrivée"],
+	void: ["∅", "question annulée"]
 };
 const HIGHLIGHTS = { easiest: "La plus facile", hardest: "La plus difficile" };
 
@@ -108,6 +109,15 @@ function playerTable({ players, questions }) {
 const questionCard = onFix => (question, index) => {
 	const { success, correct, answered, averageMs, first, silent, highlight } = question;
 	const votes = Math.max(1, answered);
+	const fixButton = h("button", { class: "button quiet fix-button", "aria-label": `Corriger ou annuler la question ${index + 1}`, onclick: () => onFix(index) }, "Corriger ou annuler");
+	if (question.isVoid) {
+		return h("li", { class: "question-card" },
+			h("div", { class: "question-title" },
+				h("h3", {}, `${index + 1}. ${question.text || "Question en image"}`),
+				h("span", { class: "highlight" }, "Annulée")),
+			h("p", { class: "muted" }, "Elle ne compte pour personne."),
+			fixButton);
+	}
 	return h("li", { class: "question-card" },
 		h("div", { class: "question-title" },
 			h("h3", {}, `${index + 1}. ${question.text || "Question en image"}`),
@@ -120,7 +130,7 @@ const questionCard = onFix => (question, index) => {
 			h("strong", {}, String(answer.votes))))),
 		first ? h("p", { class: "first" }, avatar(first.avatar), h("span", {}, h("strong", {}, first.name), ` a trouvé en premier, en ${formatSeconds(first.elapsed)}`)) : null,
 		silent.length > 0 ? h("p", { class: "muted" }, `Sans réponse (${silent.length}) : ${silent.join(", ")}`) : null,
-		h("button", { class: "button quiet fix-button", "aria-label": `Corriger la réponse de la question ${index + 1}`, onclick: () => onFix(index) }, "Corriger la réponse"));
+		fixButton);
 };
 
 const resultGrid = ({ players, questions }) => h("div", { class: "table-scroll" }, h("table", { class: "result-grid" },
@@ -129,8 +139,8 @@ const resultGrid = ({ players, questions }) => h("div", { class: "table-scroll" 
 
 export function renderReport(report, { onBack, onExport, onFix, onShare }) {
 	const { summary, awards, players, questions, areAwardsShared } = report;
-	const hasLateArrivals = players.some(player => player.results.some(({ state }) => state === "absent"));
-	const legend = Object.keys(STATES).filter(state => state !== "absent" || hasLateArrivals);
+	const isSeen = wanted => players.some(player => player.results.some(({ state }) => state === wanted));
+	const legend = Object.keys(STATES).filter(state => !["absent", "void"].includes(state) || isSeen(state));
 	return h("div", { class: "report" },
 		h("div", { class: "report-head" },
 			h("h1", {}, "Bilan de la partie"),

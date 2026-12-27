@@ -233,8 +233,8 @@ export function openHost(root) {
 			index,
 			keepsWaiting: view.options.autoAdvance && view.phase !== "end",
 			onReview: () => send({ t: "review" }),
-			onPreview: (question, correct) => send({ t: "preview", index: question, correct }),
-			onApply: (question, correct) => send({ t: "fix", index: question, correct }),
+			onPreview: (question, correct, isVoid) => send({ t: "preview", index: question, correct, isVoid }),
+			onApply: (question, correct, isVoid) => send({ t: "fix", index: question, correct, isVoid }),
 			onClose: isCancelled => {
 				fixing = null;
 				if (isCancelled) {
@@ -244,17 +244,22 @@ export function openHost(root) {
 		});
 	}
 
-	async function finishFix({ index, up, down, question }) {
+	async function finishFix({ index, up, down, question, isVoid, wasVoid }) {
 		fixing?.close();
+		const effect = describeEffect({ up, down });
+		if (isVoid) {
+			toast(`Question ${index + 1} annulée : ${effect} Ton quiz garde la question.`);
+			return;
+		}
 		const draft = await loadDraft();
 		const isInDraft = Boolean(draft) && applyCorrection(draft.quiz, question);
 		if (isInDraft) {
 			await saveDraft(draft);
 		}
-		toast(`Question ${index + 1} corrigée : ${describeEffect({ up, down })} ${isInDraft ? "Ton quiz est corrigé aussi." : "Dans l'éditeur, le quiz n'a pas changé : cette question n'y a pas été reconnue."}`);
+		toast(`Question ${index + 1} ${wasVoid ? "rétablie" : "corrigée"} : ${effect} ${isInDraft ? "Ton quiz est corrigé aussi." : "Dans l'éditeur, le quiz n'a pas changé : cette question n'y a pas été reconnue."}`);
 	}
 
-	const fixButton = (label = "Corriger la réponse") => h("button", { class: "button quiet fix-button", onclick: () => startFix(view.index) }, label);
+	const fixButton = () => h("button", { class: "button quiet fix-button", onclick: () => startFix(view.index) }, "Corriger ou annuler");
 
 	function leaveRoom(reason) {
 		fixing?.close();
@@ -444,6 +449,7 @@ export function openHost(root) {
 
 	/** Une ligne par joueur : son choix, ou seulement le fait qu'il a répondu. */
 	function livePlayers(showResult) {
+		const { isVoid } = view.question;
 		const list = h("ul", { class: "live-list" });
 		return [list, () => {
 			const hidden = view.options.hideChoices && !showResult;
@@ -454,22 +460,23 @@ export function openHost(root) {
 					: hidden
 						? h("span", { class: "answered" }, "a répondu")
 						: h("span", { class: "live-choices" }, player.choices.map(choice => badge(keyOf(view.question.answers[choice], choice))));
-				return h("li", { class: `${player.online ? "" : "offline"} ${showResult && hasAnswered ? (player.ok ? "ok" : "ko") : ""}` },
+				return h("li", { class: `${player.online ? "" : "offline"} ${showResult && hasAnswered && !isVoid ? (player.ok ? "ok" : "ko") : ""}` },
 					avatar(player.avatar),
 					h("span", { class: "live-name" }, player.name),
 					state,
-					showResult ? h("strong", {}, `+${formatNumber(player.gained)}`) : null,
+					showResult && !isVoid ? h("strong", {}, `+${formatNumber(player.gained)}`) : null,
 					showResult ? null : h("button", { class: "icon-button", "aria-label": `Retirer ${player.name}`, title: "Retirer", onclick: () => kick(player) }, "✕"));
 			}));
 		}];
 	}
 
 	function answerGrid(showResult) {
+		const isGraded = showResult && !view.question.isVoid;
 		const bars = view.question.answers.map(() => h("div", { class: "vote-bar" }));
 		const counts = view.question.answers.map(() => h("strong", { class: "vote-count" }));
 		const grid = h("ul", { class: "host-answers" }, view.question.answers.map((answer, index) => h("li", {
-			class: `answer answer-${keyOf(answer, index)} ${showResult ? (answer.correct ? "correct" : "wrong") : ""}`
-		}, bars[index], shape(keyOf(answer, index)), h("span", {}, answer.text), showResult && answer.correct ? h("span", { class: "tick", role: "img", "aria-label": "Bonne réponse" }, "✓") : null, counts[index])));
+			class: `answer answer-${keyOf(answer, index)} ${isGraded ? (answer.correct ? "correct" : "wrong") : ""}`
+		}, bars[index], shape(keyOf(answer, index)), h("span", {}, answer.text), isGraded && answer.correct ? h("span", { class: "tick", role: "img", "aria-label": "Bonne réponse" }, "✓") : null, counts[index])));
 		return [grid, () => {
 			const visible = showResult || !view.options.hideChoices;
 			const total = Math.max(1, answeredCount());
@@ -517,7 +524,7 @@ export function openHost(root) {
 				? h("section", { class: "board board-photo" }, title(), h("div", { class: "photo-row" }, illustration(), h("div", { class: "photo-side" }, explanation, fixButton())), grid)
 				: h("section", { class: "board" }, statement(), grid, explanation, fixButton()),
 			h("aside", { class: "live" },
-				h("h2", {}, `${winners} / ${plural(view.players.length, "bonne réponse").replace(/bonne réponses/, "bonnes réponses")}`),
+				h("h2", {}, view.question.isVoid ? "Question annulée" : `${winners} / ${plural(view.players.length, "bonne réponse").replace(/bonne réponses/, "bonnes réponses")}`),
 				list,
 				h("div", { class: "host-next" }, h("button", { class: "button primary big", "data-next": true, onclick: next }, isLast ? "Voir le podium" : "Classement"))));
 	}
@@ -537,11 +544,16 @@ export function openHost(root) {
 		return h("div", { class: "host-scores" },
 			h("h1", {}, "Classement"),
 			table,
-			fixButton("Corriger une réponse"),
+			fixButton(),
 			h("div", { class: "host-next" }, h("button", { class: "button primary big", "data-next": true, onclick: next }, "Question suivante")));
 	}
 
 	function renderEnd() {
+		const share = h("button", { class: "button big", onclick: () => send({ t: "share-ranking" }) });
+		refreshLive = () => {
+			share.disabled = view.isRankingShared;
+			share.textContent = view.isRankingShared ? "Classement partagé" : "Partager le classement aux joueurs";
+		};
 		return h("div", { class: "host-end" },
 			h("h1", {}, "Podium"),
 			podium(ranking()),
@@ -550,6 +562,8 @@ export function openHost(root) {
 					isReportOpen = true;
 					send({ t: "report" });
 				} }, "Bilan de la partie"),
+				// Sans grand écran, le podium des téléphones suffit jusqu'à trois joueurs.
+				view.options.phonesOnly && view.players.length <= 3 ? null : share,
 				h("button", { class: "button big", onclick: () => {
 					if (confirm("Rejouer avec les mêmes joueurs ? Les scores et le bilan de cette partie seront effacés.")) {
 						send({ t: "replay" });

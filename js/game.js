@@ -55,6 +55,9 @@ const isContradictory = ({ answers }, choices) => choices.length > 1 && choices.
 /** Signale au navigateur le choix « Aucune bonne réponse », à dessiner à part. */
 const markNone = answer => (answer.isNone ? { isNone: true } : {});
 
+/** Une ligne du classement, telle que `me` la voit. */
+const rankingRow = me => ({ player, rank }, position) => ({ position, rank, name: player.name, avatar: player.avatar, score: player.score, isMe: player === me });
+
 export class Game {
 	constructor(quiz, options = {}, now = Date.now) {
 		this.options = { ...DEFAULT_OPTIONS, ...options };
@@ -89,6 +92,8 @@ export class Game {
 		this.cutShort = false;
 		// Les joueurs découvrent les récompenses quand l'animateur les a annoncées.
 		this.areAwardsShared = false;
+		// Avec un grand écran, chaque téléphone ne montre que sa place tant que l'animateur n'a pas partagé le classement.
+		this.isRankingShared = false;
 		this.players = new Map();
 		this.banned = new Set();
 	}
@@ -229,9 +234,9 @@ export class Game {
 
 	/** État à enregistrer, sans les questions qui ne changent pas pendant la partie. */
 	snapshot() {
-		const { phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, areAwardsShared, options } = this;
+		const { phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, areAwardsShared, isRankingShared, options } = this;
 		return {
-			phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, areAwardsShared, options,
+			phase, index, deadline, startedAt, enteredAt, heldUntil, revision, nextId, locked, cutShort, areAwardsShared, isRankingShared, options,
 			images: [...this.images],
 			banned: [...this.banned],
 			players: [...this.players.values()].map(({ online, ...player }) => player)
@@ -298,8 +303,13 @@ export class Game {
 		for (const player of this.players.values()) {
 			player.score = 0;
 			player.streak = 0;
-			questions.forEach(({ isRight, points, duration }, index) => {
+			questions.forEach(({ isRight, isVoid, points, duration }, index) => {
 				const answer = player.answers[index];
+				if (isVoid) {
+					// Comme si elle n'avait pas été posée : la série en cours continue.
+					Object.assign(answer ?? {}, { ok: false, gained: 0 });
+					return;
+				}
 				const ok = Boolean(answer) && isRight(answer.choices);
 				player.streak = ok ? player.streak + 1 : 0;
 				if (answer) {
@@ -318,21 +328,24 @@ export class Game {
 		return ["reveal", "scores", "end"].includes(this.phase);
 	}
 
-	isFixable(index, correct) {
-		const count = this.questions[index]?.answers.length;
-		return this.canFix && Number.isInteger(index) && index >= 0 && index < this.playedCount
-			&& Array.isArray(correct) && correct.length > 0 && correct.length <= count && new Set(correct).size === correct.length
+	/** Une question annulée garde ses réponses : seules celles d'une correction sont vérifiées. */
+	isFixable(index, correct, isVoid) {
+		if (!this.canFix || !Number.isInteger(index) || index < 0 || index >= this.playedCount) {
+			return false;
+		}
+		const count = this.questions[index].answers.length;
+		return isVoid || (Array.isArray(correct) && correct.length > 0 && correct.length <= count && new Set(correct).size === correct.length
 			&& correct.every(choice => Number.isInteger(choice) && choice >= 0 && choice < count)
-			&& !isContradictory(this.questions[index], correct);
+			&& !isContradictory(this.questions[index], correct));
 	}
 
 	/** Combien de joueurs gagneraient ou perdraient des points, ou null si la demande n'est pas valable. */
-	previewFix(index, correct) {
-		if (!this.isFixable(index, correct)) {
+	previewFix(index, correct, isVoid = false) {
+		if (!this.isFixable(index, correct, isVoid)) {
 			return null;
 		}
 		const question = this.questions[index];
-		const isRight = rightChoices({ ...question, answers: question.answers.map((_, choice) => ({ correct: correct.includes(choice) })) });
+		const isRight = isVoid ? () => false : rightChoices({ ...question, answers: question.answers.map((_, choice) => ({ correct: correct.includes(choice) })) });
 		const answers = [...this.players.values()].map(player => player.answers[index]).filter(answer => answer && question.points > 0);
 		return {
 			up: answers.filter(answer => !answer.ok && isRight(answer.choices)).length,
@@ -340,15 +353,25 @@ export class Game {
 		};
 	}
 
-	/** Change les bonnes réponses d'une question jouée et recompte tout. Renvoie false si rien ne change. */
-	fix(index, correct) {
-		if (!this.isFixable(index, correct) || this.questions[index].answers.every((answer, choice) => answer.correct === correct.includes(choice))) {
+	/** Change les bonnes réponses d'une question jouée, l'annule ou la rétablit, puis recompte tout. Renvoie false si rien ne change. */
+	fix(index, correct, isVoid = false) {
+		if (!this.isFixable(index, correct, isVoid)) {
+			return false;
+		}
+		const question = this.questions[index];
+		if (isVoid === Boolean(question.isVoid) && (isVoid || question.answers.every((answer, choice) => answer.correct === correct.includes(choice)))) {
 			return false;
 		}
 		const before = new Map([...this.players.values()].map(player => [player, player.score]));
-		this.questions[index].answers.forEach((answer, choice) => {
-			answer.correct = correct.includes(choice);
-		});
+		if (isVoid) {
+			question.isVoid = true;
+		}
+		else {
+			delete question.isVoid;
+			question.answers.forEach((answer, choice) => {
+				answer.correct = correct.includes(choice);
+			});
+		}
 		this.grade();
 		this.revision++;
 		for (const [player, score] of before) {
@@ -365,9 +388,10 @@ export class Game {
 
 	/** Questions que l'animateur peut corriger, avec le nombre de votes de chaque réponse. */
 	fixable() {
-		return this.canFix ? this.questions.slice(0, this.playedCount).map(({ text, multiple, answers }, index) => ({
+		return this.canFix ? this.questions.slice(0, this.playedCount).map(({ text, multiple, answers, isVoid }, index) => ({
 			text,
 			multiple,
+			isVoid: Boolean(isVoid),
 			answers: answers.map((answer, choice) => ({ text: answer.text, correct: answer.correct, votes: this.tally(index)[choice], ...markNone(answer) }))
 		})) : [];
 	}
@@ -484,9 +508,13 @@ export class Game {
 		if (this.options.phonesOnly) {
 			Object.assign(view, this.phoneView(player, ranking, place));
 		}
+		if (this.phase === "end" && (this.options.phonesOnly || this.isRankingShared)) {
+			view.board = ranking.map(rankingRow(player));
+			view.isRankingShared = this.isRankingShared;
+		}
 		const fixes = Object.entries(player.fixes ?? {});
 		if (this.canFix && fixes.length > 0) {
-			view.fixes = fixes.map(([index, change]) => ({ number: Number(index) + 1, change }));
+			view.fixes = fixes.map(([index, change]) => ({ number: Number(index) + 1, change, ...(this.questions[index].isVoid ? { isVoid: true } : {}) }));
 		}
 		if (this.phase === "lobby" || this.phase === "end") {
 			return view;
@@ -512,7 +540,8 @@ export class Game {
 		}
 		view.choices = answer?.choices ?? null;
 		if (this.phase !== "question") {
-			view.correct = this.correctChoices();
+			view.isVoid = Boolean(question.isVoid);
+			view.correct = question.isVoid ? [] : this.correctChoices();
 			view.ok = Boolean(answer?.ok);
 			view.gained = answer?.gained ?? 0;
 			view.streak = player.streak;
@@ -524,7 +553,6 @@ export class Game {
 
 	/** Ce que le grand écran montrerait, réduit à l'utile pour un téléphone. */
 	phoneView(player, ranking, place) {
-		const row = ({ player: other, rank }, position) => ({ position, rank, name: other.name, avatar: other.avatar, score: other.score, isMe: other === player });
 		const view = { phonesOnly: true };
 		if (this.phase === "lobby") {
 			view.crowd = this.crowd();
@@ -538,11 +566,8 @@ export class Game {
 		}
 		else if (this.phase === "scores") {
 			// Le haut du classement, puis le joueur entre ses deux voisins.
-			view.board = ranking.map(row).filter(({ position }) => position < 3 || Math.abs(position - place) <= 1);
+			view.board = ranking.map(rankingRow(player)).filter(({ position }) => position < 3 || Math.abs(position - place) <= 1);
 			view.move = this.index > 0 ? this.moveOf(player, ranking[place].rank) : 0;
-		}
-		else if (this.phase === "end") {
-			view.board = ranking.map(row);
 		}
 		return view;
 	}
@@ -559,6 +584,7 @@ export class Game {
 			total: this.questions.length,
 			locked: this.locked,
 			revision: this.revision,
+			isRankingShared: this.isRankingShared,
 			options: this.options,
 			missingImages: this.imageIds.filter(id => !this.images.has(id)),
 			players: [...this.players.values()].map(player => {
@@ -583,6 +609,7 @@ export class Game {
 			view.question = {
 				text: question.text,
 				multiple: question.multiple,
+				isVoid: Boolean(question.isVoid),
 				image: this.shownImage,
 				isRevealImage: this.revealImage !== null,
 				explanation: isOver ? question.explanation : "",

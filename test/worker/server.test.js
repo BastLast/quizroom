@@ -393,7 +393,7 @@ test("correction après coup : par l'hôte seul, scores à jour partout, gardée
 	await host.until(peer => peer.received.some(message => message.t === "review"));
 	// Rien sur la question à venir.
 	expect(host.received.find(message => message.t === "review").questions).toEqual([
-		{ text: "Un", multiple: false, answers: [{ text: "a", correct: false, votes: 1 }, { text: "b", correct: true, votes: 1 }] }
+		{ text: "Un", multiple: false, isVoid: false, answers: [{ text: "a", correct: false, votes: 1 }, { text: "b", correct: true, votes: 1 }] }
 	]);
 	expect(ana.view.score).toBe(1000);
 	expect(host.received.some(message => message.t === "preview")).toBe(false);
@@ -456,6 +456,42 @@ test("« Aucune bonne réponse » : ajoutée par le serveur, exclusive, corrigea
 	host.send({ t: "fix", index: 0, correct: [2] });
 	await ana.until(peer => peer.view.ok);
 	expect(bob.view.score).toBe(0);
+});
+
+test("annuler une question puis partager le classement : par l'hôte seul, gardés au réveil, oubliés en rejouant", async () => {
+	const { pin, token: hostToken, host, players: [ana, bob], stub } = await startGame(2, { speedBonus: false });
+	await openQuestion({ host, stub });
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	await ana.until(peer => peer.view.phase === "reveal" && peer.view.score === 1000);
+	ana.send({ t: "fix", index: 0, isVoid: true });
+	host.send({ t: "share-ranking" });
+	host.send({ t: "preview", index: 0, correct: [1], isVoid: true });
+	await host.until(peer => peer.received.some(message => message.t === "preview" && message.isVoid && message.up === 0 && message.down === 1));
+	expect(ana.view.score).toBe(1000);
+	host.send({ t: "fix", index: 0, isVoid: true });
+	await ana.until(peer => peer.view.score === 0);
+	expect(ana.view).toMatchObject({ isVoid: true, correct: [], fixes: [{ number: 1, change: -1000, isVoid: true }] });
+	await host.until(peer => peer.view.question.isVoid);
+
+	await evictDurableObject(stub);
+	const back = await connect(pin, { t: "host", token: hostToken });
+	await back.until(peer => peer.view);
+	expect(back.view.question.isVoid).toBe(true);
+	back.send({ t: "finish" });
+	await ana.until(peer => peer.view.phase === "end");
+	expect(ana.view.board).toBeUndefined();
+	ana.send({ t: "share-ranking" });
+	back.send({ t: "share-ranking" });
+	await ana.until(peer => peer.view.isRankingShared);
+	expect(ana.view.board.map(({ name, isMe }) => [name, isMe])).toEqual([["J1", true], ["J2", false]]);
+	expect(JSON.stringify(ana.view)).not.toMatch(/token|0000000/);
+	back.send({ t: "replay" });
+	await back.until(peer => peer.view.phase === "lobby");
+	expect(back.view.isRankingShared).toBe(false);
+	await runInDurableObject(stub, room => {
+		expect(room.game.questions.some(question => question.isVoid)).toBe(false);
+	});
 });
 
 test("enchaînement automatique : la salle attend l'animateur qui corrige, pas indéfiniment", async () => {

@@ -272,13 +272,19 @@ export class Room extends DurableObject {
 			});
 			this.sendReport();
 		}
+		else if (message.t === "share-ranking" && game.phase === "end" && !game.isRankingShared) {
+			await this.change(() => {
+				game.isRankingShared = true;
+			});
+		}
 		else if (message.t === "review" || message.t === "review-end") {
 			await this.review(message.t === "review");
 		}
 		else if (message.t === "preview") {
-			const effect = game.previewFix(message.index, message.correct);
+			const isVoid = message.isVoid === true;
+			const effect = game.previewFix(message.index, message.correct, isVoid);
 			if (effect) {
-				this.tellHosts({ t: "preview", index: message.index, correct: message.correct, ...effect });
+				this.tellHosts({ t: "preview", index: message.index, correct: message.correct, isVoid, ...effect });
 			}
 		}
 		else if (message.t === "fix") {
@@ -303,11 +309,13 @@ export class Room extends DurableObject {
 		}
 	}
 
-	/** Corrige une question déjà jouée, pour cette partie et pour « Rejouer ». */
-	async fix({ index, correct }) {
+	/** Corrige une question déjà jouée, pour cette partie et pour « Rejouer ». Une annulation ne vaut que pour cette partie. */
+	async fix({ index, correct, isVoid: mustVoid }) {
 		const { game } = this;
-		const effect = game.previewFix(index, correct);
-		if (!effect || !game.fix(index, correct)) {
+		const isVoid = mustVoid === true;
+		const effect = game.previewFix(index, correct, isVoid);
+		const wasVoid = Boolean(game.questions[index]?.isVoid);
+		if (!effect || !game.fix(index, correct, isVoid)) {
 			return;
 		}
 		const question = game.original(index);
@@ -315,7 +323,7 @@ export class Room extends DurableObject {
 		this.ctx.storage.kv.put("room", this.room);
 		this.ctx.storage.kv.put("questions", game.questions);
 		await this.change(() => game.hold(false));
-		this.tellHosts({ t: "fixed", index, ...effect, question });
+		this.tellHosts({ t: "fixed", index, isVoid, wasVoid, ...effect, question });
 	}
 
 	async kick(id) {

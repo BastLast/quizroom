@@ -204,3 +204,43 @@ test("une salle ouverte avant cette version se corrige aussi", () => {
 	assert.ok(applyCorrection(quiz, restored.original(0)));
 	assert.ok(quiz.questions[0].answers[1].correct);
 });
+
+test("annuler donne les mêmes scores et le même bilan que si la question n'avait pas existé", () => {
+	assert.deepEqual(game.previewFix(1, null, true), { up: 0, down: 1 });
+	assert.ok(game.fix(1, null, true));
+	assert.equal(game.fix(1, null, true), false);
+	const voided = { scores: scores(), streaks: [...game.players.values()].map(player => player.streak), report: buildReport(game) };
+	const without = parseQuiz(source);
+	without.questions.splice(1, 1);
+	start(without);
+	[ANSWERS[0], ANSWERS[2]].forEach(play);
+	const expected = buildReport(game);
+	assert.deepEqual(voided.scores, scores());
+	assert.deepEqual(voided.streaks, [...game.players.values()].map(player => player.streak));
+	assert.deepEqual(voided.report.summary, expected.summary);
+	const figures = ({ results, ...player }) => player;
+	assert.deepEqual(voided.report.players.map(figures), expected.players.map(figures));
+	assert.deepEqual(voided.report.awards.map(({ title, winners }) => [title, winners]), expected.awards.map(({ title, winners }) => [title, winners]));
+	assert.deepEqual(voided.report.players.map(player => player.results[1].state), ["void", "void", "void"]);
+});
+
+test("rétablir une question annulée redonne exactement les scores d'avant, et peut la corriger au passage", () => {
+	const before = scores();
+	game.fix(1, null, true);
+	assert.match(reportToCsv(buildReport(game)), /Deux \(annulée\)/);
+	assert.ok(game.fix(1, [0, 2]));
+	assert.deepEqual(scores(), before);
+	game.fix(1, null, true);
+	const { up, down } = game.previewFix(1, [0]);
+	assert.deepEqual({ up, down }, { up: 1, down: 0 });
+	assert.ok(game.fix(1, [0]));
+});
+
+test("toutes les questions annulées : le bilan reste ouvert pour les rétablir", () => {
+	[0, 1, 2].forEach(index => assert.ok(game.fix(index, null, true)));
+	assert.deepEqual(scores(), [0, 0, 0]);
+	const report = buildReport(game);
+	assert.equal(report.players.length, 3);
+	assert.deepEqual([report.summary.questions, report.summary.participation, report.awards.length], [0, null, 0]);
+	assert.equal(game.fix(3, null, true), false);
+});

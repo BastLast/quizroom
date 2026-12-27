@@ -12,27 +12,31 @@ const place = rank => (rank === 1 ? "1re" : `${rank}e`);
 export const formatSeconds = (ms, digits = 1) => (ms === null ? "–" : `${(ms / 1000).toFixed(digits).replace(".", ",")} s`);
 export const formatPercent = ratio => (ratio === null ? "–" : `${Math.round(ratio * 100)} %`);
 
+const isAsked = ({ state }) => state !== "absent" && state !== "void";
+
 function bestRun(results) {
 	let best = 0;
 	let run = 0;
 	for (const { state } of results) {
-		run = state === "ok" ? run + 1 : 0;
+		if (state !== "void") {
+			run = state === "ok" ? run + 1 : 0;
+		}
 		best = Math.max(best, run);
 	}
 	return best;
 }
 
-/** Résultat d'un joueur à une question : juste, faux, sans réponse, ou posée avant son arrivée. */
-function readResult(player, index) {
+/** Résultat d'un joueur à une question : juste, faux, sans réponse, posée avant son arrivée, ou annulée. */
+function readResult(player, index, isVoid) {
 	const answer = player.answers[index];
-	if (!answer) {
-		return { state: index < (player.since ?? 0) ? "absent" : "none", choices: [], elapsed: null, gained: 0 };
+	if (!answer || isVoid) {
+		return { state: !answer && index < (player.since ?? 0) ? "absent" : isVoid ? "void" : "none", choices: [], elapsed: null, gained: 0 };
 	}
 	return { state: answer.ok ? "ok" : "ko", choices: answer.choices, elapsed: answer.elapsed, gained: answer.gained };
 }
 
-function describePlayer({ player, rank }, played) {
-	const results = Array.from({ length: played }, (_, index) => readResult(player, index));
+function describePlayer({ player, rank }, asked) {
+	const results = asked.map(({ isVoid }, index) => readResult(player, index, isVoid));
 	const given = results.filter(result => result.elapsed !== null);
 	const correct = given.filter(result => result.state === "ok").length;
 	return {
@@ -41,7 +45,7 @@ function describePlayer({ player, rank }, played) {
 		avatar: player.avatar,
 		rank,
 		score: player.score,
-		asked: results.filter(result => result.state !== "absent").length,
+		asked: results.filter(isAsked).length,
 		answered: given.length,
 		correct,
 		success: share(correct, given.length),
@@ -60,7 +64,8 @@ function describeQuestion(question, index, players) {
 	return {
 		text: question.text,
 		multiple: question.multiple,
-		asked: given.filter(({ result }) => result.state !== "absent").length,
+		isVoid: Boolean(question.isVoid),
+		asked: given.filter(({ result }) => isAsked(result)).length,
 		answered: answered.length,
 		correct: found.length,
 		success: share(found.length, answered.length),
@@ -90,10 +95,10 @@ function winnersOf(players, valueOf, isEnough = () => true) {
 }
 
 /** Plus mauvaise place occupée après une question, une fois le joueur arrivé. */
-function worstRank(player, players, played) {
+function worstRank(player, players) {
 	const totalAt = (other, index) => other.results.slice(0, index + 1).reduce((sum, result) => sum + result.gained, 0);
 	let worst = 1;
-	for (let index = 0; index < played; index++) {
+	for (let index = 0; index < player.results.length; index++) {
 		if (player.results[index].state !== "absent") {
 			const mine = totalAt(player, index);
 			worst = Math.max(worst, 1 + players.filter(other => totalAt(other, index) > mine).length);
@@ -103,13 +108,13 @@ function worstRank(player, players, played) {
 }
 
 function spread(player) {
-	const times = player.results.map(result => result.elapsed);
+	const times = player.results.map(result => result.elapsed).filter(time => time !== null);
 	const middle = average(times);
 	return Math.sqrt(average(times.map(time => (time - middle) ** 2)));
 }
 
 function findAwards(players, questions, durations) {
-	const played = questions.length;
+	const played = questions.filter(question => !question.isVoid).length;
 	if (players.length < 2 || played === 0) {
 		return [];
 	}
@@ -126,7 +131,7 @@ function findAwards(players, questions, durations) {
 	if (streak) {
 		give("En feu", `${streak.best} bonnes réponses d'affilée.`, streak.winners);
 	}
-	const worst = new Map(players.map(player => [player, worstRank(player, players, played)]));
+	const worst = new Map(players.map(player => [player, worstRank(player, players)]));
 	const comeback = winnersOf(players, player => worst.get(player) - player.rank, value => value >= 2);
 	if (comeback) {
 		const [first] = comeback.winners;
@@ -166,8 +171,9 @@ function findAwards(players, questions, durations) {
 export function buildReport(game) {
 	const played = game.playedCount;
 	const asked = game.questions.slice(0, played);
+	const voided = asked.filter(question => question.isVoid).length;
 	// Arrivé après la dernière question : rien à raconter.
-	const players = game.ranking().map(entry => describePlayer(entry, played)).filter(player => player.asked > 0);
+	const players = game.ranking().map(entry => describePlayer(entry, asked)).filter(player => player.results.some(({ state }) => state !== "absent"));
 	const questions = asked.map((question, index) => describeQuestion(question, index, players));
 	highlightQuestions(questions);
 	const sum = key => players.reduce((total, player) => total + player[key], 0);
@@ -175,8 +181,8 @@ export function buildReport(game) {
 		title: game.title,
 		summary: {
 			players: players.length,
-			questions: played,
-			total: game.questions.length,
+			questions: played - voided,
+			total: game.questions.length - voided,
 			participation: share(sum("answered"), sum("asked")),
 			success: share(sum("correct"), sum("answered")),
 			averageMs: average(players.flatMap(player => player.results.map(result => result.elapsed).filter(time => time !== null)))
@@ -191,7 +197,7 @@ export function buildReport(game) {
 export function buildPlayerReport(game, token) {
 	const { players, questions, summary, awards } = buildReport(game);
 	const entry = game.ranking().find(({ player }) => player.token === token);
-	const { id, rank, score, asked, answered, correct, averageMs, bestStreak, results } = describePlayer(entry, questions.length);
+	const { id, rank, score, asked, answered, correct, averageMs, bestStreak, results } = describePlayer(entry, game.questions.slice(0, questions.length));
 	return {
 		rank, score, asked, answered, correct, averageMs, bestStreak,
 		playerCount: game.players.size,
@@ -219,8 +225,8 @@ export function reportToCsv({ players, questions }) {
 		return `"${(/^[=+\-@\t]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
 	};
 	const describe = ({ state, choices, elapsed }, index) => {
-		if (state === "none" || state === "absent") {
-			return state === "none" ? "" : "pas encore là";
+		if (!(state in MARKS)) {
+			return { none: "", absent: "pas encore là", void: "annulée" }[state];
 		}
 		return `${MARKS[state]} ${choices.map(choice => questions[index].answers[choice].text).join(" + ")} (${formatSeconds(elapsed)})`;
 	};
@@ -233,7 +239,7 @@ export function reportToCsv({ players, questions }) {
 		[],
 		["Question", "Énoncé", "Réponses données", "Questions posées", "Bonnes réponses", "Réussite", "Temps moyen", "Premier à trouver", "Votes", "Sans réponse"],
 		...questions.map((question, index) => [
-			index + 1, question.text, question.answered, question.asked, question.correct, formatPercent(question.success), formatSeconds(question.averageMs), question.first?.name ?? "",
+			index + 1, question.isVoid ? `${question.text} (annulée)` : question.text, question.answered, question.asked, question.correct, formatPercent(question.success), formatSeconds(question.averageMs), question.first?.name ?? "",
 			question.answers.map(({ text, votes }) => `${text} : ${votes}`).join(" | "), question.silent.join(", ")
 		])
 	];
