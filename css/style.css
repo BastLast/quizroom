@@ -119,6 +119,13 @@ h1.player-question { font-size: clamp(1.25rem, 5.5vw, 1.9rem); overflow-wrap: an
 .gain { font-size: 3rem; font-weight: 800; line-height: 1; }
 .right-answers { display: grid; gap: .5rem; font-weight: 700; }
 .right-answers li { display: flex; align-items: center; gap: .6rem; text-align: left; }
+/* Avec la photo d'après : verdict et points sur une ligne, et une hauteur réservée pour que rien ne bouge à son arrivée. */
+.with-photo { flex-flow: row wrap; align-content: center; gap: .75rem 1rem; padding-block: 1rem; }
+.with-photo > * { flex: 0 1 100%; }
+.with-photo > h1, .with-photo > .gain { flex: 0 1 auto; font-size: clamp(1.5rem, 7vw, 2.25rem); }
+.with-photo .right-answers { justify-content: center; }
+.player .with-photo .player-image { display: grid; place-items: center; height: min(34vh, 60vw); }
+.player .with-photo .player-image img { max-height: min(34vh, 60vw); }
 .explanation { max-width: 60ch; }
 .place { font-weight: 650; }
 .final-rank { font-size: 6rem; font-weight: 800; line-height: 1; }
@@ -204,11 +211,19 @@ h1.host-question { font-size: clamp(1.6rem, 3.4vw, 3.25rem); overflow-wrap: anyw
 .board { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
 .host-image { display: grid; flex: 1; place-items: center; min-height: 0; }
 .host-image img { max-height: 42vh; border-radius: var(--radius); }
+/* Photo d'après : elle ne compte pas dans la hauteur, elle remplit ce que le reste laisse libre. */
+.board-photo { gap: 1rem; }
+.board-photo h1.host-question { font-size: clamp(1.4rem, 2.2vw, 2.5rem); }
+.photo-row { display: flex; flex: 1; gap: 1.25rem; }
+.photo-row .host-image { position: relative; min-height: 11rem; }
+.photo-side { display: flex; flex-direction: column; justify-content: center; gap: 1rem; max-width: 38%; }
 .host-answers { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; margin-top: auto; }
 .host-answers .answer { min-height: 76px; border: 4px solid transparent; font-size: clamp(1.1rem, 1.8vw, 1.7rem); }
 /* Au-delà de quatre réponses, l'image cède la place : tout doit tenir sur un écran projeté. */
 .board:has(.answer:nth-child(5)) .host-image img { max-height: 25vh; }
 .host-answers:has(.answer:nth-child(5)) .answer { min-height: 60px; padding-block: .5rem; }
+.board.board-photo .photo-row .host-image img { position: absolute; inset: 0; max-width: 100%; max-height: 100%; margin: auto; }
+.board-photo .host-answers .answer { min-height: 56px; padding-block: .5rem; font-size: clamp(1.05rem, 1.5vw, 1.6rem); }
 .host-answers .answer > * { position: relative; }
 .host-answers .vote-bar { position: absolute; inset: auto 0 0; height: 8px; background: #fff; transform: scaleX(0); transform-origin: left; transition: transform .25s; }
 .vote-count { margin-left: auto; font-variant-numeric: tabular-nums; }
@@ -378,6 +393,7 @@ h1.host-question { font-size: clamp(1.6rem, 3.4vw, 3.25rem); overflow-wrap: anyw
 .fields { align-items: end; }
 .fields .field { flex: 1 1 8rem; }
 .image-field { display: grid; gap: .6rem; justify-items: start; }
+.image-title { font-weight: 650; }
 .image-field img { max-height: 14rem; border: 1px solid var(--line); border-radius: 10px; }
 .answer-fields { display: grid; gap: .5rem; margin: .5rem 0; }
 .answer-fields li { display: flex; align-items: center; gap: .5rem; }
@@ -405,6 +421,9 @@ h1.host-question { font-size: clamp(1.6rem, 3.4vw, 3.25rem); overflow-wrap: anyw
 	.editor-body, .lobby, .host-play { grid-template-columns: minmax(0, 1fr); }
 	.question-list { max-height: 14rem; }
 	.host-bar .row { margin-left: 0; }
+	.photo-row { flex-direction: column; }
+	.photo-row .host-image { flex: none; height: 38vh; }
+	.photo-side { max-width: none; }
 	.live-list { max-height: none; }
 	.host-end .button { width: 100%; }
 	/* Sur un petit écran, le bouton qui fait avancer la partie reste toujours sous le pouce. */

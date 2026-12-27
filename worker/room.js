@@ -334,8 +334,12 @@ export class Room extends DurableObject {
 	}
 
 	async storeImage({ id, src }) {
-		const isExpected = this.game.questions.some(question => question.image === id) && !this.game.images.has(id);
-		if (!isExpected || !isDirectImage(src) || src.length > MAX_IMAGE_CHARS || this.imageChars + src.length > MAX_ROOM_IMAGE_CHARS) {
+		if (!this.game.imageIds.includes(id) || this.game.images.has(id)) {
+			return;
+		}
+		if (!isDirectImage(src) || src.length > MAX_IMAGE_CHARS || this.imageChars + src.length > MAX_ROOM_IMAGE_CHARS) {
+			// L'hôte cesse de l'attendre : la partie se joue sans elle.
+			this.tellHosts({ t: "image-refused", id });
 			return;
 		}
 		this.imageChars += src.length;
@@ -387,6 +391,7 @@ export class Room extends DurableObject {
 	// --- Changements d'étape
 
 	async change(action) {
+		const { phase } = this.game;
 		action();
 		await this.save(true);
 		const { game } = this;
@@ -395,7 +400,8 @@ export class Room extends DurableObject {
 			this.send(socket, { t: "view", view: game.viewFor(token, ranking) });
 		}
 		this.refreshHosts();
-		if (game.phase === "ready") {
+		// La photo d'après part avec la correction, jamais avant ; corriger une réponse ne la renvoie pas.
+		if (game.phase !== phase && (game.phase === "ready" || (game.phase === "reveal" && game.revealImage))) {
 			this.sendImage([...this.hosts, ...(game.options.textOnPhones ? this.players.values() : [])]);
 		}
 	}
@@ -511,8 +517,8 @@ export class Room extends DurableObject {
 		if (["lobby", "end"].includes(game.phase)) {
 			return;
 		}
-		const id = game.question.image;
-		if (!game.images.has(id) || id === owned) {
+		const id = game.shownImage;
+		if (id === null || id === owned) {
 			return;
 		}
 		const message = { t: "image", id, src: this.ctx.storage.kv.get(imageKey(id)) };

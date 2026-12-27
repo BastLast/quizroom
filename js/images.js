@@ -1,7 +1,7 @@
 // Les images sont réduites à l'import pour arriver vite sur les téléphones.
 
 import { MAX_IMAGE_CHARS } from "./limits.js";
-import { baseName, isDirectImage } from "./quiz.js";
+import { baseName, IMAGE_FIELDS, isDirectImage } from "./quiz.js";
 
 // Du plus net au plus léger : on s'arrête à la première taille acceptée par le serveur.
 const SIDES = [1280, 960, 640, 400];
@@ -65,34 +65,38 @@ function encode(image, maxSide) {
 	return canvas.toDataURL("image/jpeg", 0.85);
 }
 
+/** Les images de toutes les questions, une par une. */
+const imageSlots = quiz => quiz.questions.flatMap(question => IMAGE_FIELDS.map(({ key, missing }) => ({ question, key, missing })));
+
 /** Relie les noms de fichiers du JSON aux images fournies. Renvoie les fichiers illisibles. */
 export async function attachFiles(quiz, files) {
 	const byName = new Map(files.map(file => [baseName(file.name), file]));
-	const broken = [];
-	for (const question of quiz.questions) {
-		const file = question.missingImage && byName.get(baseName(question.missingImage));
+	// Un même fichier peut servir à plusieurs endroits.
+	const broken = new Set();
+	for (const { question, key, missing } of imageSlots(quiz)) {
+		const file = question[missing] && byName.get(baseName(question[missing]));
 		if (!file) {
 			continue;
 		}
 		try {
-			question.image = await shrinkImage(file);
-			question.missingImage = null;
+			question[key] = await shrinkImage(file);
+			question[missing] = null;
 		}
 		catch {
-			broken.push(file.name);
+			broken.add(file.name);
 		}
 	}
-	return broken;
+	return [...broken];
 }
 
 /** Intègre les images en ligne quand leur site l'autorise ; sinon le lien reste tel quel. */
 export async function embedImages(quiz) {
-	await Promise.all(quiz.questions.map(async question => {
-		if (!isDirectImage(question.image) || /^data:image\/(webp|gif)|\.gif$/i.test(question.image)) {
+	await Promise.all(imageSlots(quiz).map(async ({ question, key }) => {
+		if (!isDirectImage(question[key]) || /^data:image\/(webp|gif)|\.gif$/i.test(question[key])) {
 			return;
 		}
 		try {
-			question.image = await redraw(question.image);
+			question[key] = await redraw(question[key]);
 		}
 		catch {
 			// Site qui refuse la copie : le navigateur affichera l'image depuis son adresse.

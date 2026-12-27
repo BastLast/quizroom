@@ -8,7 +8,8 @@
 			"image": "drapeau.svg",
 			"answers": ["Le Japon", "Le Bangladesh", "Les Palaos", "La Corée du Sud"],
 			"correct": 0,
-			"explanation": "Le disque rouge représente le soleil."
+			"explanation": "Le disque rouge représente le soleil.",
+			"revealImage": "soleil-levant.svg"
 		},
 		{
 			"question": "Lesquels de ces pays touchent la France métropolitaine ?",

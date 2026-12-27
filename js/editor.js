@@ -3,7 +3,7 @@
 import { DEFAULT_OPTIONS } from "./game.js";
 import { attachFiles, embedImages, shrinkImage } from "./images.js";
 import { LIMITS } from "./limits.js";
-import { DEFAULT_DURATION, emptyQuestion, findProblems, missingImages, NONE_TEXT, parseQuiz, serializeQuiz } from "./quiz.js";
+import { DEFAULT_DURATION, emptyQuestion, findProblems, IMAGE_FIELDS, missingImages, NONE_TEXT, parseQuiz, serializeQuiz } from "./quiz.js";
 import { loadDraft, saveDraft } from "./store.js";
 import { badge, download, h, plural, toast } from "./ui.js";
 
@@ -25,7 +25,8 @@ const DISPLAYS = [
 	[true, "Chacun son téléphone", "Sans télé : questions, résultats et podium arrivent sur chaque téléphone."]
 ];
 
-const isEmpty = quiz => quiz.questions.every(question => !question.text && !question.image && question.answers.every(answer => !answer.text));
+const [statementImage, revealImage] = IMAGE_FIELDS;
+const isEmpty = quiz => quiz.questions.every(question => !question.text && IMAGE_FIELDS.every(({ key }) => !question[key]) && question.answers.every(answer => !answer.text));
 const newQuiz = () => ({ title: "", questions: [emptyQuestion()] });
 
 export async function openEditor(root, { onStart }) {
@@ -188,7 +189,7 @@ export async function openEditor(root, { onStart }) {
 			h("button", { class: "question-item", "aria-current": index === selected ? "true" : null, onclick: () => select(index) },
 				h("span", { class: "question-number" }, String(index + 1)),
 				h("span", { class: "question-label" }, question.text || "Sans énoncé"),
-				question.missingImage ? h("span", { class: "tag-warning" }, "image ?") : question.image ? h("img", { src: question.image, alt: "" }) : null))));
+				IMAGE_FIELDS.some(({ missing }) => question[missing]) ? h("span", { class: "tag-warning" }, "image ?") : question.image ? h("img", { src: question.image, alt: "" }) : null))));
 	}
 
 	function select(index) {
@@ -208,6 +209,38 @@ export async function openEditor(root, { onStart }) {
 		return h("label", { class: "field" }, label, input);
 	}
 
+	/** Aperçu et boutons d'une des images de la question. */
+	function imageField({ key, missing }, { title: heading, alt, add, change, remove }, restructure) {
+		const question = quiz.questions[selected];
+		const id = `question-${key}`;
+		const picker = h("input", { type: "file", accept: "image/*", class: "visually-hidden", id, onchange: () => working(async () => {
+			const [file] = picker.files;
+			if (!file) {
+				return;
+			}
+			try {
+				question[key] = await shrinkImage(file);
+				question[missing] = null;
+			}
+			catch {
+				throw new Error("Cette image est illisible.");
+			}
+			restructure();
+		}) });
+		return h("div", { class: "image-field", role: heading ? "group" : null, "aria-label": heading },
+			heading ? h("p", { class: "image-title" }, heading) : null,
+			question[key] ? h("img", { src: question[key], alt }) : null,
+			question[missing] ? h("p", { class: "tag-warning" }, `Fichier attendu : ${question[missing]}`) : null,
+			h("div", { class: "row" },
+				picker,
+				h("label", { class: "button quiet", for: id }, question[key] ? change : add),
+				question[key] || question[missing] ? h("button", { class: "button quiet danger", onclick: () => {
+					question[key] = null;
+					question[missing] = null;
+					restructure();
+				} }, remove) : null));
+	}
+
 	function renderPanel() {
 		const question = quiz.questions[selected];
 		const total = quiz.questions.length;
@@ -223,20 +256,6 @@ export async function openEditor(root, { onStart }) {
 			question.explanation = explanation.value.trim();
 			changed();
 		} });
-		const picker = h("input", { type: "file", accept: "image/*", class: "visually-hidden", id: "question-image", onchange: () => working(async () => {
-			const [file] = picker.files;
-			if (!file) {
-				return;
-			}
-			try {
-				question.image = await shrinkImage(file);
-				question.missingImage = null;
-			}
-			catch {
-				throw new Error("Cette image est illisible.");
-			}
-			restructure();
-		}) });
 		// Une seule réponse à donner, mais plusieurs acceptées : c'est ce que laisse une correction en pleine partie.
 		const isLenient = !question.multiple && question.answers.filter(answer => answer.correct).length > 1;
 		const corrects = [];
@@ -317,17 +336,7 @@ export async function openEditor(root, { onStart }) {
 						restructure();
 					} }, "Supprimer"))),
 			h("label", { class: "field" }, "Énoncé", text),
-			h("div", { class: "image-field" },
-				question.image ? h("img", { src: question.image, alt: "Image de la question" }) : null,
-				question.missingImage ? h("p", { class: "tag-warning" }, `Fichier attendu : ${question.missingImage}`) : null,
-				h("div", { class: "row" },
-					picker,
-					h("label", { class: "button quiet", for: "question-image" }, question.image ? "Changer l'image" : "Ajouter une image"),
-					question.image || question.missingImage ? h("button", { class: "button quiet danger", onclick: () => {
-						question.image = null;
-						question.missingImage = null;
-						restructure();
-					} }, "Retirer l'image") : null)),
+			imageField(statementImage, { alt: "Image de la question", add: "Ajouter une image", change: "Changer l'image", remove: "Retirer l'image" }, restructure),
 			h("fieldset", {},
 				h("legend", {}, "Réponses"),
 				h("ul", { class: "answer-fields" }, answers, quiz.offerNone ? h("li", { class: "none-field" }, badge("none"), h("span", {}, NONE_TEXT), h("label", { class: "correct" }, none, "Bonne")) : null),
@@ -350,7 +359,8 @@ export async function openEditor(root, { onStart }) {
 					changed();
 					toast(`Toutes les questions durent ${question.duration} secondes.`);
 				} }, "Même durée partout")),
-			h("label", { class: "field" }, "Explication affichée après la réponse (facultatif)", explanation));
+			h("label", { class: "field" }, "Explication affichée après la réponse (facultatif)", explanation),
+			imageField(revealImage, { title: "Photo affichée après la réponse (facultatif)", alt: "Photo affichée après la réponse", add: "Ajouter une photo", change: "Changer la photo", remove: "Retirer la photo" }, restructure));
 	}
 
 	// Fait partie du quiz, pas de la partie : l'option suit le JSON.

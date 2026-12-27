@@ -2,7 +2,7 @@
 
 import { DEFAULT_OPTIONS } from "../js/game.js";
 import { MAX_QUIZ_BYTES } from "../js/limits.js";
-import { findProblems, parseQuiz } from "../js/quiz.js";
+import { findProblems, IMAGE_FIELDS, parseQuiz } from "../js/quiz.js";
 import { createSession, hasSession, isSame } from "./auth.js";
 
 export { Quota } from "./quota.js";
@@ -54,8 +54,10 @@ function readRoomRequest(body) {
 		const quiz = parseQuiz(body.quiz);
 		// Les images suivent par la liaison de l'hôte ; ici on sait seulement lesquelles attendre.
 		quiz.questions.forEach((question, index) => {
-			question.image = question.image || question.missingImage ? `img${index}` : null;
-			delete question.missingImage;
+			for (const { key, missing, prefix } of IMAGE_FIELDS) {
+				question[key] = question[key] || question[missing] ? `${prefix}${index}` : null;
+				delete question[missing];
+			}
 		});
 		if (findProblems(quiz).length > 0) {
 			return null;

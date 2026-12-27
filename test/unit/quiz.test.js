@@ -52,7 +52,7 @@ test("une question vide n'est pas jouable, l'exemple fourni l'est", () => {
 	assert.ok(findProblems({ questions: [emptyQuestion()] }).length > 0);
 	const example = parseQuiz(JSON.parse(readFileSync(new URL("../../public/examples/tour-du-monde.json", import.meta.url), "utf8")));
 	assert.deepEqual(findProblems(example), []);
-	assert.deepEqual(missingImages(example), ["drapeau.svg", "pyramides.svg"]);
+	assert.deepEqual(missingImages(example), ["drapeau.svg", "soleil-levant.svg", "pyramides.svg"]);
 });
 
 test("le mélange garde tous les éléments et l'original", () => {

@@ -2,9 +2,8 @@
 
 import { createRoom, hasSession, login } from "./api.js";
 import { openEditor } from "./editor.js";
-import { MAX_IMAGE_CHARS } from "./limits.js";
 import { Link } from "./net.js";
-import { applyCorrection, serializeQuiz } from "./quiz.js";
+import { applyCorrection, findImageProblem, IMAGE_FIELDS, imageById, serializeQuiz } from "./quiz.js";
 import { describeEffect, openFix } from "./fix-view.js";
 import { crowdList, formatPin, invitation, podium } from "./pieces.js";
 import { renderReport } from "./report-view.js";
@@ -31,6 +30,8 @@ export function openHost(root) {
 	let uploading = false;
 	// Images que ce navigateur n'a pas : la partie peut commencer sans elles.
 	let unavailable = new Set();
+	// Images déjà parties sur cette liaison : les renvoyer épuiserait la réserve de messages.
+	const sent = new Set();
 	// Le bilan ouvert le reste après une reconnexion ; le podium revient à la partie suivante.
 	let isReportOpen = false;
 	// Fenêtre « Corriger la réponse », quand elle est ouverte.
@@ -111,19 +112,21 @@ export function openHost(root) {
 
 	async function openRoom(quiz, options) {
 		editor = null;
-		const heavy = quiz.questions.findIndex(question => question.image?.length > MAX_IMAGE_CHARS);
-		if (heavy >= 0) {
-			await prepare(`L'image de la question ${heavy + 1} est trop lourde.`);
+		const problem = findImageProblem(quiz);
+		if (problem) {
+			await prepare(problem);
 			return;
 		}
 		wait("Ouverture de la salle…");
 		const light = serializeQuiz(quiz);
 		light.questions.forEach((question, index) => {
-			if (quiz.questions[index].image) {
-				question.image = "à envoyer";
-			}
-			else {
-				delete question.image;
+			for (const { key } of IMAGE_FIELDS) {
+				if (quiz.questions[index][key]) {
+					question[key] = "à envoyer";
+				}
+				else {
+					delete question[key];
+				}
 			}
 		});
 		try {
@@ -154,7 +157,10 @@ export function openHost(root) {
 		unavailable = new Set();
 		wait("Connexion à la salle…", h("a", { class: "button quiet", href: "#/" }, "Retour à l'accueil"));
 		releaseScreen ??= keepAwake();
-		link = new Link(pin, { hello: () => ({ t: "host", token: hosted.token, image: image.id }), isKnown: true, onMessage: receive, onStatus: showStatus });
+		link = new Link(pin, { hello: () => {
+			sent.clear();
+			return { t: "host", token: hosted.token, image: image.id };
+		}, isKnown: true, onMessage: receive, onStatus: showStatus });
 	}
 
 	function showStatus() {
@@ -196,6 +202,10 @@ export function openHost(root) {
 		else if (message.t === "image") {
 			image = message;
 			root.querySelector(".host-image")?.replaceChildren(picture());
+		}
+		else if (message.t === "image-refused") {
+			unavailable.add(message.id);
+			refreshLive();
 		}
 		else if (message.t === "report" && view?.phase === "end" && isReportOpen) {
 			showReport(message.report);
@@ -269,18 +279,18 @@ export function openHost(root) {
 
 	/** Envoie au serveur les images qu'il attend, depuis le brouillon de ce navigateur. */
 	async function uploadImages() {
-		if (uploading || view.missingImages.every(id => unavailable.has(id))) {
+		if (uploading || view.missingImages.every(id => unavailable.has(id) || sent.has(id))) {
 			return;
 		}
 		uploading = true;
 		const draft = await loadDraft();
 		for (const id of view.missingImages) {
-			const src = draft?.quiz.questions[Number(id.slice(3))]?.image;
+			const src = draft && imageById(draft.quiz, id);
 			if (!src) {
 				unavailable.add(id);
 			}
-			else {
-				link?.send({ t: "image", id, src });
+			else if (!sent.has(id) && link?.send({ t: "image", id, src })) {
+				sent.add(id);
 			}
 		}
 		uploading = false;
@@ -395,9 +405,12 @@ export function openHost(root) {
 		const count = h("h2", {});
 		const [players, refreshCrowd] = crowdList(kick);
 		const start = h("button", { class: "button primary big", "data-next": true, onclick: next }, "Commencer");
+		const without = h("p", { role: "status" });
 		refreshLive = () => {
 			const all = view.players;
 			const pending = view.missingImages.filter(id => !unavailable.has(id)).length;
+			const lost = view.missingImages.length - pending;
+			without.textContent = lost > 0 ? `${plural(lost, "image")} ${lost > 1 ? "n'ont" : "n'a"} pas pu être ${lost > 1 ? "envoyées" : "envoyée"} : la partie se jouera sans.` : "";
 			count.textContent = all.length === 0 ? "En attente des joueurs…" : plural(all.length, "joueur");
 			start.disabled = pending > 0 || !all.some(player => player.online);
 			start.textContent = pending > 0 ? `Envoi des images (${pending})…` : "Commencer";
@@ -409,20 +422,20 @@ export function openHost(root) {
 				count,
 				players,
 				h("p", { class: "muted" }, "La partie vit sur le serveur : tu peux même fermer ton navigateur, puis revenir ici sans la perdre."),
+				without,
 				h("div", { class: "host-next" }, start)));
 	}
 
 	const picture = () => (image.id === view.question.image ? h("img", { src: image.src, alt: "" }) : "");
 
-	const statement = () => [
-		view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null,
-		view.question.image ? h("div", { class: "host-image" }, picture()) : null
-	];
+	const title = () => (view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null);
+	const illustration = () => (view.question.image ? h("div", { class: "host-image" }, picture()) : null);
+	const statement = () => [title(), illustration()];
 
 	function renderReady() {
 		const number = h("span", { class: "ready-number" });
 		startTimer({ number });
-		return h("div", { class: "host-ready" }, view.question.text ? h("h1", { class: "host-question" }, view.question.text) : null, number,
+		return h("div", { class: "host-ready" }, title(), number,
 			h("p", {}, view.question.multiple ? "Plusieurs réponses possibles" : view.question.answers.at(-1).isNone ? "Une seule réponse à donner" : "Une seule bonne réponse"));
 	}
 
@@ -497,10 +510,12 @@ export function openHost(root) {
 		};
 		const isLast = view.index === view.total - 1;
 		const winners = view.players.filter(player => player.ok).length;
+		const explanation = view.question.explanation ? h("p", { class: "explanation" }, view.question.explanation) : null;
 		return h("div", { class: "host-play" },
-			h("section", { class: "board" }, statement(), grid,
-				view.question.explanation ? h("p", { class: "explanation" }, view.question.explanation) : null,
-				fixButton()),
+			// La photo d'après prend toute la place que le texte et les réponses laissent.
+			view.question.isRevealImage
+				? h("section", { class: "board board-photo" }, title(), h("div", { class: "photo-row" }, illustration(), h("div", { class: "photo-side" }, explanation, fixButton())), grid)
+				: h("section", { class: "board" }, statement(), grid, explanation, fixButton()),
 			h("aside", { class: "live" },
 				h("h2", {}, `${winners} / ${plural(view.players.length, "bonne réponse").replace(/bonne réponses/, "bonnes réponses")}`),
 				list,

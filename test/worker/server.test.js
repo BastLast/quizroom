@@ -2,7 +2,7 @@ import { evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } 
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, expect, test, vi } from "vitest";
 import worker from "../../worker/index.js";
-import { MAX_IMAGE_CHARS, MAX_PLAYERS, MAX_SOCKETS, PLAYER_RATE, ROOMS_PER_DAY, ROOM_IDLE_MS, ROOM_LIFETIME_MS } from "../../js/limits.js";
+import { MAX_IMAGE_CHARS, MAX_PLAYERS, MAX_ROOM_IMAGE_CHARS, MAX_SOCKETS, PLAYER_RATE, ROOMS_PER_DAY, ROOM_IDLE_MS, ROOM_LIFETIME_MS } from "../../js/limits.js";
 
 const ORIGIN = "https://quizroom.test";
 const PASSWORD = "mot-de-passe-de-test";
@@ -14,6 +14,8 @@ const QUIZ = {
 		{ question: "Deux", duration: 20, answers: ["a", "b"], correct: 0 }
 	]
 };
+const PHOTO = "data:image/png;base64,BBBB";
+const PHOTO_QUIZ = { title: "Test", questions: [{ ...QUIZ.questions[0], revealImage: "à envoyer" }, QUIZ.questions[1]] };
 let client = 0;
 let ip;
 
@@ -537,14 +539,166 @@ test("images : seulement celles attendues, valides et assez légères", async ()
 	await host.until(peer => peer.view.missingImages.length === 0);
 });
 
-test("l'hôte envoie d'un coup les images d'un long quiz", async () => {
-	const questions = Array.from({ length: 50 }, (_, index) => ({ question: `Q${index}`, image: "à envoyer", answers: ["a", "b"], correct: 0 }));
+test("l'hôte envoie d'un coup les images d'un long quiz, deux par question", async () => {
+	const questions = Array.from({ length: 50 }, (_, index) => ({ question: `Q${index}`, image: "à envoyer", revealImage: "à envoyer", answers: ["a", "b"], correct: 0 }));
 	const { pin, token: hostToken } = await openRoom({ title: "Images", questions });
 	const host = await connect(pin, { t: "host", token: hostToken });
 	await host.until(peer => peer.view);
+	expect(host.view.missingImages).toHaveLength(100);
 	host.view.missingImages.forEach(id => host.send({ t: "image", id, src: IMAGE }));
-	await host.until(peer => peer.view.missingImages.length === 0);
+	host.send({ t: "lock", value: true });
+	await host.until(peer => peer.view.missingImages.length === 0 && peer.view.locked);
 	expect(host.refusal).toBeUndefined();
+});
+
+test("total d'images dépassé : l'hôte sait laquelle est refusée, et la partie démarre sans elle", async () => {
+	const { pin, token: hostToken, stub } = await openRoom(PHOTO_QUIZ);
+	const host = await connect(pin, { t: "host", token: hostToken });
+	const ana = await join(pin, 1);
+	await host.until(peer => peer.view?.players.length === 1);
+	host.send({ t: "image", id: "img0", src: IMAGE });
+	await host.until(peer => peer.view.missingImages.length === 1);
+	await runInDurableObject(stub, room => {
+		room.imageChars = MAX_ROOM_IMAGE_CHARS - 1;
+	});
+	host.send({ t: "image", id: "fin0", src: IMAGE });
+	await host.until(peer => peer.received.some(message => message.t === "image-refused"));
+	expect(host.received.find(message => message.t === "image-refused")).toEqual({ t: "image-refused", id: "fin0" });
+	expect(ana.received.every(message => message.t === "view")).toBe(true);
+	await openQuestion({ host, stub });
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await ana.until(peer => peer.view.phase === "reveal");
+	expect(ana.view.image).toBe("img0");
+	expect(ana.received.filter(message => message.t === "image").map(message => message.id)).toEqual(["img0"]);
+});
+
+/** Partie dont la première question a une photo d'après, déjà reçue par la salle. */
+async function startPhotoGame(options = {}) {
+	const room = await openRoom(PHOTO_QUIZ, options);
+	const host = await connect(room.pin, { t: "host", token: room.token });
+	const players = [await join(room.pin, 1), await join(room.pin, 2)];
+	await host.until(peer => peer.view?.players.length === 2);
+	expect(host.view.missingImages).toEqual(["img0", "fin0"]);
+	host.send({ t: "image", id: "img0", src: IMAGE });
+	host.send({ t: "image", id: "fin0", src: PHOTO });
+	await host.until(peer => peer.view.missingImages.length === 0);
+	return { ...room, host, players };
+}
+const imagesOf = peer => peer.received.filter(message => message.t === "image").map(({ id, src }) => [id, src]);
+// Un aller-retour garantit que tout ce qui était parti est arrivé.
+async function settle(peer) {
+	const pongs = peer.received.filter(message => message === "pong").length;
+	peer.send("ping");
+	await peer.until(({ received }) => received.filter(message => message === "pong").length > pongs);
+}
+
+test.each([[{ phonesOnly: true }], [{}]])("photo d'après : aucun joueur n'en reçoit la moindre trace avant la correction (%o)", async options => {
+	const game = await startPhotoGame(options);
+	const { pin, host, players: [ana, bob], stub } = game;
+	await openQuestion(game);
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await ana.until(peer => peer.view.choices);
+	// Reconnexion et réveil pendant la question : rien non plus.
+	await evictDurableObject(stub);
+	const back = await connect(pin, { t: "hello", token: token(1), name: "J1" });
+	await back.until(peer => peer.view?.phase === "question" && imagesOf(peer).length === 1);
+	await Promise.all([settle(back), settle(bob)]);
+	for (const peer of [ana, bob, back]) {
+		expect(imagesOf(peer)).toEqual([["img0", IMAGE]]);
+		expect(JSON.stringify(peer.received)).not.toMatch(/fin0|BBBB|reveal/i);
+	}
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	for (const peer of [bob, back, host]) {
+		await peer.until(({ view }) => view.phase === "reveal");
+		await peer.until(() => imagesOf(peer).length === 2);
+		expect(imagesOf(peer)).toEqual([["img0", IMAGE], ["fin0", PHOTO]]);
+		// Le résultat d'abord, la photo ensuite.
+		expect(peer.received.findIndex(message => message.view?.phase === "reveal")).toBeLessThan(peer.received.findIndex(message => message.id === "fin0"));
+	}
+	expect(bob.view).toMatchObject({ image: "fin0", isRevealImage: true });
+	expect(host.view.question).toMatchObject({ image: "fin0", isRevealImage: true });
+});
+
+test("photo d'après : reconnexions, réveil, correction après coup et « Rejouer »", async () => {
+	const game = await startPhotoGame({ phonesOnly: true });
+	const { pin, token: hostToken, host, players: [ana, bob], stub } = game;
+	await openQuestion(game);
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	await bob.until(peer => peer.view.phase === "reveal" && imagesOf(peer).length === 2);
+
+	await evictDurableObject(stub);
+	const again = await connect(pin, { t: "hello", token: token(1), name: "J1" });
+	const kept = await connect(pin, { t: "hello", token: token(2), name: "J2", image: "fin0" });
+	const second = await connect(pin, { t: "host", token: hostToken });
+	for (const peer of [again, second]) {
+		await peer.until(() => imagesOf(peer).length === 1);
+		expect(imagesOf(peer)).toEqual([["fin0", PHOTO]]);
+	}
+	await settle(kept);
+	expect(kept.view).toMatchObject({ phase: "reveal", image: "fin0" });
+	expect(imagesOf(kept)).toEqual([]);
+
+	// Corriger la réponse garde la photo à l'écran, sans la renvoyer à toute la salle.
+	second.send({ t: "fix", index: 0, correct: [0] });
+	await again.until(peer => peer.view.score === 0);
+	await settle(again);
+	expect(again.view).toMatchObject({ image: "fin0", isRevealImage: true });
+	expect(imagesOf(again)).toHaveLength(1);
+
+	// La question suivante n'a pas de photo.
+	next(second);
+	await second.until(peer => peer.view.phase === "scores");
+	await openQuestion({ host: second, stub });
+	second.send({ t: "next", phase: "question", index: 1 });
+	await again.until(peer => peer.view.phase === "reveal" && peer.view.index === 1);
+	expect(again.view.image).toBe(null);
+	expect(again.view.isRevealImage).toBeUndefined();
+	next(second);
+	await second.until(peer => peer.view.phase === "end");
+	second.send({ t: "replay" });
+	await second.until(peer => peer.view.phase === "lobby");
+	expect(second.view.missingImages).toEqual([]);
+	await openQuestion({ host: second, stub });
+	await again.until(peer => peer.view.phase === "question");
+	expect(again.view.image).toBe("img0");
+	expect(again.view.isRevealImage).toBeUndefined();
+	second.send({ t: "next", phase: "question", index: 0 });
+	await again.until(peer => peer.view.phase === "reveal" && imagesOf(peer).at(-1)[0] === "fin0");
+	expect(host.refusal).toBeUndefined();
+});
+
+test("photo d'après : sans les questions sur les téléphones, seul l'hôte la reçoit", async () => {
+	const game = await startPhotoGame({ textOnPhones: false });
+	const { host, players: [ana, bob] } = game;
+	await openQuestion(game);
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	bob.send({ t: "answer", index: 0, choices: [0] });
+	await host.until(() => imagesOf(host).length === 2);
+	await settle(ana);
+	expect(ana.view.phase).toBe("reveal");
+	expect(JSON.stringify(ana.received)).not.toMatch(/img0|fin0|isRevealImage|base64/);
+});
+
+test("une salle ouverte avant la photo d'après se réveille et continue", async () => {
+	const game = await startGame(1);
+	await runInDurableObject(game.stub, (_, { storage: { kv } }) => {
+		const strip = ({ revealImage, ...question }) => question;
+		const room = kv.get("room");
+		kv.put("room", { ...room, quiz: { ...room.quiz, questions: room.quiz.questions.map(strip) } });
+		kv.put("questions", kv.get("questions").map(strip));
+	});
+	await evictDurableObject(game.stub);
+	await openQuestion(game);
+	const { host, players: [ana] } = game;
+	ana.send({ t: "answer", index: 0, choices: [1] });
+	await ana.until(peer => peer.view.phase === "reveal");
+	expect(ana.view.image).toBe("img0");
+	expect(host.view.question).toMatchObject({ image: "img0", isRevealImage: false });
+	host.send({ t: "finish" });
+	await host.until(peer => peer.view.phase === "end");
+	host.send({ t: "replay" });
+	await host.until(peer => peer.view.phase === "lobby" && peer.view.missingImages.length === 0);
 });
 
 test("fermeture et expiration effacent tout le stockage", async () => {

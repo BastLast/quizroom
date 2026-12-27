@@ -235,9 +235,11 @@ export function openPlayer(root, pin) {
 	const corrections = () => (view.fixes?.length > 0 ? h("div", { class: "corrections", role: "status" }, view.fixes.map(({ number, change }) => h("p", {},
 		`L'animateur a corrigé la question ${number} : `, h("strong", {}, change > 0 ? `+${plural(change, "point")}` : `${plural(-change, "point")} en moins`)))) : null);
 
+	const illustration = () => (view.image ? h("div", { class: "player-image" }, picture()) : null);
+
 	const statement = () => [
 		view.text ? h("h1", { class: "player-question" }, view.text) : null,
-		view.image ? h("div", { class: "player-image" }, picture()) : null
+		illustration()
 	];
 
 	function render() {
@@ -479,9 +481,10 @@ export function openPlayer(root, pin) {
 		const verdict = view.ok ? "Bonne réponse" : answered ? "Mauvaise réponse" : "Pas de réponse";
 		const right = view.correct.map(index => h("li", {}, badge(keyOf(index)), view.answers[index]));
 		const hadNone = view.correct.some(isNone);
-		show(header(), corrections(), h("div", { class: `player-center result ${view.ok ? "result-ok" : "result-ko"}`, role: "status" },
+		show(header(), corrections(), h("div", { class: `player-center result ${view.ok ? "result-ok" : "result-ko"} ${view.isRevealImage ? "with-photo" : ""}`, role: "status" },
 			h("h1", {}, verdict),
 			h("p", { class: "gain" }, `+${formatNumber(view.gained)}`),
+			view.isRevealImage ? illustration() : null,
 			view.streak > 1 && !view.phonesOnly ? h("p", {}, `${view.streak} bonnes réponses d'affilée`) : null,
 			hadNone ? h("p", {}, "Il n'y avait pas de bonne réponse.") : view.ok && !view.phonesOnly ? null : [view.ok ? null : h("p", { class: "muted" }, view.correct.length === 1 ? "La bonne réponse" : view.multiple ? "Il fallait choisir" : "Les réponses acceptées"), h("ul", { class: "right-answers" }, right)],
 			view.explanation ? h("p", { class: "explanation" }, view.explanation) : null,

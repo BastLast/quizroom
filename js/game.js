@@ -2,7 +2,7 @@
 
 import { cleanAvatar, randomAvatar } from "./avatar.js";
 import { MAX_NAME_LENGTH, MAX_PLAYERS } from "./limits.js";
-import { NONE_TEXT, shuffled } from "./quiz.js";
+import { IMAGE_FIELDS, NONE_TEXT, shuffled } from "./quiz.js";
 
 export const READY_MS = 4000;
 // Un joueur coupé a ce délai pour revenir avant que la question se ferme sans lui.
@@ -95,6 +95,22 @@ export class Game {
 
 	get question() {
 		return this.questions[this.index];
+	}
+
+	/** Photo d'après, une fois la correction donnée et si la salle l'a reçue. Avant, aucun joueur ne doit savoir qu'elle existe. */
+	get revealImage() {
+		const id = ["reveal", "scores"].includes(this.phase) ? this.question.revealImage : null;
+		return this.images.has(id) ? id : null;
+	}
+
+	/** Image de l'étape en cours, ou null. */
+	get shownImage() {
+		return this.revealImage ?? (this.images.has(this.question.image) ? this.question.image : null);
+	}
+
+	/** Identifiants de toutes les images du quiz. */
+	get imageIds() {
+		return this.questions.flatMap(question => IMAGE_FIELDS.map(({ key }) => question[key])).filter(Boolean);
 	}
 
 	get isLast() {
@@ -478,7 +494,10 @@ export class Game {
 		const { question } = this;
 		const showText = this.options.textOnPhones;
 		view.text = showText ? question.text : "";
-		view.image = showText && this.images.has(question.image) ? question.image : null;
+		view.image = showText ? this.shownImage : null;
+		if (showText && this.revealImage) {
+			view.isRevealImage = true;
+		}
 		view.remaining = Math.max(0, this.deadline - this.now());
 		if (this.phase === "ready") {
 			view.duration = READY_MS;
@@ -541,7 +560,7 @@ export class Game {
 			locked: this.locked,
 			revision: this.revision,
 			options: this.options,
-			missingImages: this.questions.map(question => question.image).filter(image => image && !this.images.has(image)),
+			missingImages: this.imageIds.filter(id => !this.images.has(id)),
 			players: [...this.players.values()].map(player => {
 				const answer = isPlaying ? player.answers[this.index] : null;
 				return {
@@ -564,7 +583,8 @@ export class Game {
 			view.question = {
 				text: question.text,
 				multiple: question.multiple,
-				image: this.images.has(question.image) ? question.image : null,
+				image: this.shownImage,
+				isRevealImage: this.revealImage !== null,
 				explanation: isOver ? question.explanation : "",
 				answers: question.answers.map(answer => ({ text: answer.text, correct: isOver && answer.correct, ...markNone(answer) }))
 			};

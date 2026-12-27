@@ -1,11 +1,17 @@
 // Format des quiz : lecture, vérification et écriture du JSON. Aucun accès au DOM ici.
 
-import { LIMITS } from "./limits.js";
+import { LIMITS, MAX_IMAGE_CHARS, MAX_ROOM_IMAGE_CHARS } from "./limits.js";
 
 export const DEFAULT_DURATION = 20;
 export const DEFAULT_POINTS = 1000;
 // Choix ajouté par la salle à toutes les questions quand le quiz le demande (`offerNone`).
 export const NONE_TEXT = "Aucune bonne réponse";
+// Les images d'une question : celle de l'énoncé et celle montrée à la correction.
+// `missing` garde le nom du fichier attendu, `prefix` commence l'identifiant de l'image dans la salle.
+export const IMAGE_FIELDS = [
+	{ key: "image", missing: "missingImage", prefix: "img" },
+	{ key: "revealImage", missing: "missingRevealImage", prefix: "fin" }
+];
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
@@ -24,11 +30,25 @@ export function isDirectImage(src) {
 	return typeof src === "string" && (/^data:image\/(png|jpe?g|gif|webp|avif|svg\+xml)[;,]/i.test(src) || /^https:\/\//i.test(src));
 }
 
+/** Retrouve une image du quiz depuis son identifiant dans la salle, formé du préfixe et du numéro de la question. */
+export function imageById(quiz, id) {
+	const [, prefix, index] = id.match(/^([a-z]+)(\d+)$/) ?? [];
+	const field = IMAGE_FIELDS.find(candidate => candidate.prefix === prefix);
+	return (field && quiz.questions[index]?.[field.key]) || null;
+}
+
+function readImages(raw) {
+	return Object.fromEntries(IMAGE_FIELDS.flatMap(({ key, missing }) => {
+		const image = readText(raw[key]);
+		const isDirect = isDirectImage(image);
+		return [[key, isDirect ? image : null], [missing, image && !isDirect ? image : null]];
+	}));
+}
+
 export function emptyQuestion(duration = DEFAULT_DURATION) {
 	return {
 		text: "",
-		image: null,
-		missingImage: null,
+		...readImages({}),
 		duration,
 		points: DEFAULT_POINTS,
 		explanation: "",
@@ -56,7 +76,7 @@ function readAnswers(raw) {
 
 /**
  * Transforme un JSON importé en quiz complet.
- * Une image désignée par un nom de fichier est rangée dans `missingImage` en attendant le fichier.
+ * Une image désignée par un nom de fichier est rangée à part (`missingImage`, `missingRevealImage`) en attendant le fichier.
  */
 export function parseQuiz(data) {
 	const source = Array.isArray(data) ? { questions: data } : data;
@@ -67,12 +87,10 @@ export function parseQuiz(data) {
 	const points = readNumber(source.points ?? source.defaults?.points, DEFAULT_POINTS, 0, LIMITS.maxPoints);
 	const questions = source.questions.map(entry => {
 		const raw = entry !== null && typeof entry === "object" ? entry : {};
-		const image = readText(raw.image);
 		const answers = readAnswers(raw);
 		return {
 			text: readText(raw.question ?? raw.text, LIMITS.questionLength),
-			image: isDirectImage(image) ? image : null,
-			missingImage: image && !isDirectImage(image) ? image : null,
+			...readImages(raw),
 			duration: readNumber(raw.duration ?? raw.time, duration, LIMITS.minDuration, LIMITS.maxDuration),
 			points: readNumber(raw.points, points, 0, LIMITS.maxPoints),
 			explanation: readText(raw.explanation, LIMITS.explanationLength),
@@ -111,7 +129,22 @@ export function findProblems(quiz) {
 	return problems;
 }
 
-export const missingImages = quiz => [...new Set(quiz.questions.map(question => question.missingImage).filter(Boolean))];
+export const missingImages = quiz => [...new Set(quiz.questions.flatMap(question => IMAGE_FIELDS.map(({ missing }) => question[missing])).filter(Boolean))];
+
+const megabytes = chars => (Math.ceil(chars / 100_000) / 10).toLocaleString("fr-FR");
+
+/** Dit pourquoi la salle refuserait les images de ce quiz, ou null si elles passent toutes. */
+export function findImageProblem(quiz) {
+	const images = quiz.questions.flatMap((question, index) => IMAGE_FIELDS.map(({ key }) => ({ key, number: index + 1, size: question[key]?.length ?? 0 })));
+	const heavy = images.find(({ size }) => size > MAX_IMAGE_CHARS);
+	if (heavy) {
+		return heavy.key === "image" ? `L'image de la question ${heavy.number} est trop lourde.` : `La photo affichée après la question ${heavy.number} est trop lourde.`;
+	}
+	const total = images.reduce((sum, { size }) => sum + size, 0);
+	return total > MAX_ROOM_IMAGE_CHARS
+		? `Les images du quiz sont trop lourdes ensemble : ${megabytes(total)} Mo, pour ${megabytes(MAX_ROOM_IMAGE_CHARS)} Mo au maximum. Retires-en quelques-unes, ou prends des fichiers plus légers.`
+		: null;
+}
 
 export const baseName = path => path.split(/[\\/]/).pop().toLowerCase();
 
@@ -122,7 +155,7 @@ export function serializeQuiz(quiz) {
 		...(quiz.offerNone ? { offerNone: true } : {}),
 		questions: quiz.questions.map(question => ({
 			question: question.text,
-			...(question.image || question.missingImage ? { image: question.image ?? question.missingImage } : {}),
+			...Object.fromEntries(IMAGE_FIELDS.map(({ key, missing }) => [key, question[key] ?? question[missing]]).filter(([, image]) => image)),
 			duration: question.duration,
 			points: question.points,
 			multiple: question.multiple,

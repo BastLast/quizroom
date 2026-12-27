@@ -20,7 +20,8 @@ Importe le JSON et ses images ensemble, par sélection multiple ou glisser-dépo
 			"image": "drapeau.svg",
 			"answers": ["Le Japon", "Le Bangladesh", "Les Palaos"],
 			"correct": 0,
-			"explanation": "Le disque rouge représente le soleil."
+			"explanation": "Le disque rouge représente le soleil.",
+			"revealImage": "soleil-levant.svg"
 		},
 		{
 			"question": "Lesquels touchent la France ?",
@@ -38,6 +39,7 @@ Importe le JSON et ses images ensemble, par sélection multiple ou glisser-dépo
 - `duration` (5 à 300 secondes) et `points` se règlent pour tout le quiz ou par question.
 - `correct` : numéro de la bonne réponse **à partir de 0**, ou liste de numéros. Avec plusieurs bonnes réponses, il faut toutes les cocher.
 - `image` : nom d'un fichier importé en même temps, adresse `https://` ou image intégrée en `data:`.
+- `revealImage` : photo facultative montrée **après** la question, avec la bonne réponse et l'explication (« Qui est ce bébé ? », puis la personne aujourd'hui). Mêmes formes que `image`, et un même fichier peut servir aux deux.
 - `offerNone` : à `true`, le choix « Aucune bonne réponse » s'ajoute en dernier à **toutes** les questions du quiz. Une question peut alors n'avoir aucune bonne réponse : il suffit de ne rien mettre dans `correct`. Sans cette ligne, chaque question doit en avoir une.
 - De 2 à 6 réponses par question, sans compter « Aucune bonne réponse », 50 questions au maximum.
 
@@ -49,6 +51,10 @@ Le réglage « Où suit-on la partie ? » se choisit avant d'ouvrir la salle :
 
 - **Sur un grand écran** : la télé ou le projecteur affiche l'écran de l'animateur, les téléphones servent surtout à répondre.
 - **Chacun son téléphone** : sans télé, chaque téléphone affiche les joueurs présents, la question et son image, le nombre de réponses reçues, la correction, le classement autour du joueur, puis le podium.
+
+## Photo après la réponse
+
+Quand une question a une `revealImage`, elle remplace l'image de l'énoncé sur l'écran de l'animateur pendant la correction. Les téléphones la montrent aussi en mode « Chacun son téléphone », ou sur grand écran si « Questions sur les téléphones » est coché. Avant la correction, aucun joueur ne la reçoit ni ne sait qu'elle existe. Si elle manque, la partie se joue sans elle.
 
 ## Corriger une réponse
 
@@ -89,7 +95,7 @@ Chacun compose sa bestiole avant d'entrer ou dans la salle d'attente. Un avatar 
 
 ## Garde-fous
 
-Le quota gratuit est commun à tous les projets du compte Cloudflare. Les plafonds sont dans [`js/limits.js`](js/limits.js) : 30 salles par jour, 60 joueurs par salle, taille des images et du quiz, débit de messages par connexion. Les limites par adresse IP (300 requêtes et 5 essais de mot de passe par minute) sont dans [`cloudflare.config.ts`](cloudflare.config.ts).
+Le quota gratuit est commun à tous les projets du compte Cloudflare. Les plafonds sont dans [`js/limits.js`](js/limits.js) : 30 salles par jour, 60 joueurs par salle, taille du quiz et des images (15 millions de caractères par salle, photos d'après comprises), débit de messages par connexion. Les limites par adresse IP (300 requêtes et 5 essais de mot de passe par minute) sont dans [`cloudflare.config.ts`](cloudflare.config.ts).
 
 Une partie de 30 joueurs et 10 questions, mesurée par les tests, consomme environ 60 requêtes et 90 lignes écrites pour les Durable Objects, hors création, images et battements de connexion. L'offre gratuite en permet 100 000 de chaque par jour.
 
